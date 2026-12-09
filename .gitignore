@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node / TypeScript SDK (Phase 4)
+node_modules/
+ts-sdk/dist/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local DB / Logs / OS
+*.sqlite
+*.db
+logs/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

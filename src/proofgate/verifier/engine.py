@@ -1,0 +1,248 @@
+"""Zero-LLM deterministic verification engine."""
+
+from __future__ import annotations
+
+import ast
+import time
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any
+
+from proofgate.errors import VerificationEvaluationError
+from proofgate.graph.builder import FactGraph, FactGraphBuilder, canonical_json, sha256_hex, to_decimal
+from proofgate.models import (
+    CheckType,
+    ErrorCode,
+    InvariantRule,
+    RuleViolation,
+    Severity,
+    VerificationPolicy,
+    VerificationStatus,
+    VerificationSummary,
+    VerifyRequest,
+    VerifyResponse,
+)
+from proofgate.verifier.ast_eval import SafeASTEvaluator
+
+
+def _extract_claims(request: VerifyRequest) -> dict[str, Any]:
+    if request.ai_output.format == "json":
+        if not isinstance(request.ai_output.payload, dict):
+            raise ValueError("JSON ai_output.payload must be a dictionary")
+        return request.ai_output.payload
+    raise NotImplementedError("Markdown claim extraction is scheduled for Phase 3")
+
+
+def _extract_citations(claims: dict[str, Any], target_fields: list[str] | None) -> list[tuple[str, str]]:
+    fields = target_fields if target_fields is not None else [k for k in claims if k.startswith("cited_")]
+    refs: list[tuple[str, str]] = []
+    for field_name in fields:
+        if field_name not in claims:
+            continue
+        val = claims[field_name]
+        if isinstance(val, str) and val.strip():
+            refs.append((f"$.{field_name}", val.strip()))
+        elif isinstance(val, list):
+            for idx, item in enumerate(val):
+                if isinstance(item, str) and item.strip():
+                    refs.append((f"$.{field_name}[{idx}]", item.strip()))
+    return refs
+
+
+def _infer_claim_path(expr: str) -> str:
+    tree = ast.parse(expr, mode="eval")
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "claim"
+        ):
+            return f"$.{node.attr}"
+    return "$"
+
+
+class VerifierEngine:
+    """Stateless, zero-LLM deterministic AI output verifier."""
+
+    @staticmethod
+    def verify(request: VerifyRequest, policy: VerificationPolicy) -> VerifyResponse:
+        start_ns = time.perf_counter_ns()
+        fact_graph = FactGraphBuilder.build(request.source_data)
+        claims = _extract_claims(request)
+        output_hash = sha256_hex(canonical_json(request.ai_output.payload))
+        policy_hash = policy.policy_hash or sha256_hex(
+            canonical_json(policy.model_dump(exclude={"policy_hash"}, mode="json"))
+        )
+
+        context = {
+            "claim": claims,
+            "source": fact_graph.normalized_source,
+            "line_items": fact_graph.line_items,
+            "meta": {"request_id": request.request_id, "policy_id": request.policy_id},
+        }
+
+        violations: list[RuleViolation] = []
+        rules_checked = 0
+
+        for rule in policy.invariants:
+            rule_violations, checked = VerifierEngine._evaluate_rule(rule, context, fact_graph, policy)
+            if checked:
+                rules_checked += 1
+            violations.extend(rule_violations)
+
+        blocking_failures = sum(1 for v in violations if v.severity == Severity.BLOCKING)
+        warning_count = sum(1 for v in violations if v.severity == Severity.WARNING)
+        failed_rule_ids = {v.invariant_id for v in violations}
+        passed = max(0, rules_checked - len(failed_rule_ids))
+
+        status = VerificationStatus.PASS if blocking_failures == 0 else VerificationStatus.FAIL
+        idempotency_key = sha256_hex(f"{fact_graph.source_hash}:{output_hash}:{policy_hash}")
+        verified_at = datetime.now(UTC)
+        receipt_payload = canonical_json([v.model_dump(mode="json") for v in violations])
+        receipt_signature = sha256_hex(
+            f"{idempotency_key}:{status.value}:{receipt_payload}:{verified_at.isoformat()}"
+        )
+        latency_ms = round((time.perf_counter_ns() - start_ns) / 1_000_000, 3)
+
+        return VerifyResponse(
+            status=status,
+            idempotency_key=idempotency_key,
+            source_hash=fact_graph.source_hash,
+            output_hash=output_hash,
+            policy_hash=policy_hash,
+            receipt_signature=receipt_signature,
+            summary=VerificationSummary(
+                total_rules_checked=rules_checked,
+                passed=passed,
+                warnings=warning_count,
+                blocking_failures=blocking_failures,
+            ),
+            violations=violations,
+            latency_ms=latency_ms,
+            verified_at=verified_at,
+        )
+
+    @staticmethod
+    def _evaluate_rule(
+        rule: InvariantRule,
+        context: dict[str, Any],
+        fact_graph: FactGraph,
+        policy: VerificationPolicy,
+    ) -> tuple[list[RuleViolation], bool]:
+        if rule.check_type == CheckType.AST_EXPR:
+            assert rule.expr is not None
+            try:
+                ok = bool(SafeASTEvaluator.evaluate(rule.expr, context))
+            except VerificationEvaluationError as exc:
+                if rule.when_present:
+                    return [], False
+                return [
+                    RuleViolation(
+                        invariant_id=rule.id,
+                        severity=rule.severity,
+                        error_code=ErrorCode.MISSING_CLAIM_FIELD,
+                        claim_path=_infer_claim_path(rule.expr),
+                        message=str(exc),
+                    )
+                ], True
+
+            if ok:
+                return [], True
+            return [
+                RuleViolation(
+                    invariant_id=rule.id,
+                    severity=rule.severity,
+                    error_code=ErrorCode.INVARIANT_MISMATCH,
+                    claim_path=_infer_claim_path(rule.expr),
+                    message=rule.description or f"Invariant '{rule.name}' evaluated to False",
+                )
+            ], True
+
+        if rule.check_type == CheckType.GROUNDING_REF:
+            refs = _extract_citations(context["claim"], rule.target_fields)
+            violations = [
+                RuleViolation(
+                    invariant_id=rule.id,
+                    severity=rule.severity,
+                    error_code=ErrorCode.PHANTOM_CITATION,
+                    claim_path=path,
+                    claimed_value=entity_id,
+                    message=f"Phantom citation '{entity_id}' does not exist in ground-truth FactGraph",
+                )
+                for path, entity_id in refs
+                if entity_id not in fact_graph.entity_ids
+            ]
+            return violations, True
+
+        if rule.check_type == CheckType.VARIANCE_CHECK:
+            base_key = rule.baseline_field or "baseline_amount"
+            curr_key = rule.current_field or "current_amount"
+            pct_key = rule.claimed_pct_field or "reported_variance_pct"
+
+            src = fact_graph.normalized_source
+            clm = context["claim"]
+            missing = base_key not in src or curr_key not in src or pct_key not in clm
+            if missing:
+                if rule.when_present:
+                    return [], False
+                return [
+                    RuleViolation(
+                        invariant_id=rule.id,
+                        severity=rule.severity,
+                        error_code=ErrorCode.MISSING_CLAIM_FIELD,
+                        claim_path=f"$.{pct_key}",
+                        message=f"Missing variance fields ({base_key}, {curr_key}, or {pct_key})",
+                    )
+                ], True
+
+            baseline = to_decimal(src[base_key])
+            current = to_decimal(src[curr_key])
+            claimed_pct = to_decimal(clm[pct_key])
+            if not all(isinstance(v, Decimal) for v in (baseline, current, claimed_pct)):
+                return [
+                    RuleViolation(
+                        invariant_id=rule.id,
+                        severity=rule.severity,
+                        error_code=ErrorCode.VARIANCE_DRIFT,
+                        claim_path=f"$.{pct_key}",
+                        claimed_value=str(clm[pct_key]),
+                        message="Variance check inputs must be numeric",
+                    )
+                ], True
+
+            if baseline == Decimal("0"):
+                return [
+                    RuleViolation(
+                        invariant_id=rule.id,
+                        severity=rule.severity,
+                        error_code=ErrorCode.VARIANCE_DRIFT,
+                        claim_path=f"$.{pct_key}",
+                        claimed_value=format(claimed_pct, "f"),
+                        message="Baseline amount is zero; percentage variance undefined",
+                    )
+                ], True
+
+            expected_pct = ((current - baseline) / baseline) * Decimal("100")
+            tol = Decimal(str(rule.tolerance if rule.tolerance is not None else policy.numeric_tolerances.percentage_abs_tolerance))
+            delta = abs(claimed_pct - expected_pct)
+            if delta > tol:
+                return [
+                    RuleViolation(
+                        invariant_id=rule.id,
+                        severity=rule.severity,
+                        error_code=ErrorCode.VARIANCE_DRIFT,
+                        claim_path=f"$.{pct_key}",
+                        claimed_value=format(claimed_pct, "f"),
+                        expected_value=f"{expected_pct:.4f}",
+                        delta=f"{delta:.4f}",
+                        message=f"Variance drift: expected {expected_pct:.2f}%, got {claimed_pct}%",
+                    )
+                ], True
+            return [], True
+
+        return [], False
+
+
+def verify(request: VerifyRequest, policy: VerificationPolicy) -> VerifyResponse:
+    """Convenience functional entry point for zero-LLM deterministic verification."""
+    return VerifierEngine.verify(request, policy)

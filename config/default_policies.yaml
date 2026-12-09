@@ -1,0 +1,48 @@
+# ProofGate Default Verification Policy
+# Used as the declarative baseline for financial, inventory, and audit reports.
+
+policy_version: "1.0"
+policy_name: "standard_audit_report"
+
+numeric_tolerances:
+  currency_abs_tolerance: 0.01
+  percentage_abs_tolerance: 0.05
+
+invariants:
+  - id: "INV-001"
+    name: "line_items_sum_matches_subtotal"
+    description: "Sum of all verified line item amounts must equal stated subtotal."
+    expr: "abs(sum(line_items.amount) - claim.subtotal) <= 0.01"
+    severity: "BLOCKING"
+
+  - id: "INV-002"
+    name: "grand_total_equation"
+    description: "Subtotal plus tax minus discount must equal grand total."
+    expr: "abs((claim.subtotal + claim.tax_amount - claim.discount_amount) - claim.grand_total) <= 0.01"
+    severity: "BLOCKING"
+
+  - id: "INV-003"
+    name: "non_negative_billed_amounts"
+    description: "Subtotal, tax, discount, and grand total cannot be negative."
+    expr: "claim.subtotal >= 0 and claim.tax_amount >= 0 and claim.discount_amount >= 0 and claim.grand_total >= 0"
+    severity: "BLOCKING"
+
+  - id: "INV-004"
+    name: "citation_record_exists"
+    description: "Every entity ID or SKU cited in output must exist in Fact Graph."
+    check_type: "GROUNDING_REF"
+    target_fields:
+      - "cited_invoice_id"
+      - "cited_skus"
+    severity: "BLOCKING"
+
+  - id: "INV-005"
+    name: "delta_percentage_accuracy"
+    description: "Reported growth/variance percentage must match ground-truth delta."
+    check_type: "VARIANCE_CHECK"
+    baseline_field: "baseline_amount"
+    current_field: "current_amount"
+    claimed_pct_field: "reported_variance_pct"
+    tolerance: 0.05
+    when_present: true
+    severity: "WARNING"
