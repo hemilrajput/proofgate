@@ -1,0 +1,270 @@
+"""ProofGate Phase 2 FastAPI verification service with Redis locks and PostgreSQL ledger.
+
+Endpoints (see technical specification section 5):
+  POST   /v1/verify       - deterministic verification + optional repair (Phase 3)
+  GET    /v1/receipts/{idempotency_key} - retrieve stored audit receipt
+  POST   /v1/policies/validate - dry-run compile & security-validate a YAML policy
+  GET    /health          - liveness + Redis/PostgreSQL connectivity
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import redis.asyncio as redis_async
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from psycopg import AsyncConnection
+
+from proofgate import (
+    AIOutputInput,
+    ErrorCode,
+    PolicySecurityError,
+    PolicySyntaxError,
+    VerificationPolicy,
+    VerifyRequest,
+    VerifyResponse,
+    load_policy,
+    load_policy_from_dict,
+    verify,
+)
+from proofgate.api.settings import Settings
+from proofgate.errors import VerificationEvaluationError
+from proofgate.graph.builder import canonical_json, sha256_hex
+from proofgate.ledger.postgres import PostgresLedger, PsycopgConnectionAdapter, normalize_pg_dsn
+from proofgate.ledger.redis_lock import RedisCoordinator
+from proofgate.models import VerificationStatus
+
+# --- security constants -----------------------------------------------------
+
+POLICY_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+IDEMPIOTENCY_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# --- module-level service handles (populated in lifespan) -------------------
+
+settings: Settings | None = None
+redis_coordinator: RedisCoordinator | None = None
+postgres_ledger: PostgresLedger | None = None
+_redis_client: Any = None
+_pg_conn: Any = None
+
+
+def _resolve_migration_path() -> Path:
+    """Locate migrations/001_init_ledger.sql relative to the repository root."""
+    repo_root = Path(__file__).resolve().parents[3]  # src/proofgate/api/app.py -> root
+    return repo_root / "migrations" / "001_init_ledger.sql"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global settings, redis_coordinator, postgres_ledger, _redis_client, _pg_conn
+    settings = Settings.from_env()
+
+    _redis_client = redis_async.from_url(settings.redis_url, decode_responses=True)
+    redis_coordinator = RedisCoordinator(_redis_client)
+
+    migration_sql = _resolve_migration_path().read_text(encoding="utf-8")
+    _pg_conn = await AsyncConnection.connect(normalize_pg_dsn(settings.database_url), autocommit=True)
+    postgres_ledger = PostgresLedger(PsycopgConnectionAdapter(_pg_conn), migration_sql=migration_sql)
+    await postgres_ledger.ensure_schema()
+
+    try:
+        yield
+    finally:
+        if _pg_conn is not None:
+            await _pg_conn.close()
+        if _redis_client is not None:
+            await _redis_client.close()
+
+
+app = FastAPI(title="ProofGate", version="0.2.0", lifespan=lifespan)
+
+
+def _require_services() -> None:
+    if settings is None or redis_coordinator is None or postgres_ledger is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service initializing")
+
+
+@app.post("/v1/verify")
+async def verify_endpoint(request: Request) -> JSONResponse:
+    _require_services()
+
+    # 1. Max payload size guard (2 MB -> HTTP 413).
+    body = await request.body()
+    if len(body) > settings.max_payload_bytes:  # type: ignore[union-attr]
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="Request entity too large")
+
+    # 2. Parse request body.
+    try:
+        payload: dict[str, Any] = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid JSON body") from exc
+
+    try:
+        request_id = str(payload["request_id"])
+        policy_id = str(payload["policy_id"])
+        source_data = payload["source_data"]
+        ai_output_raw = payload["ai_output"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Missing required field: {exc}",
+        ) from exc
+
+    # 3. Path-traversal guard on policy_id: allow alphanumeric/underscore/hyphen only.
+    if not POLICY_ID_RE.match(policy_id):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid policy_id")
+
+    policy_path = settings.policy_dir / f"{policy_id}.yaml"  # type: ignore[union-attr]
+    try:
+        policy: VerificationPolicy = load_policy(str(policy_path))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Policy not found: {policy_id}") from exc
+    except (PolicySyntaxError, PolicySecurityError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    # 4. Build validated VerifyRequest.
+    try:
+        ai_output = AIOutputInput.model_validate(ai_output_raw)
+        verify_req = VerifyRequest(
+            request_id=request_id,
+            policy_id=policy_id,
+            source_data=source_data,
+            ai_output=ai_output,
+        )
+    except Exception as exc:  # pydantic ValidationError or ValueError
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    # 5. Deterministic idempotency key (computed before any side effects).
+    source_hash = sha256_hex(canonical_json(source_data))
+    output_hash = sha256_hex(canonical_json(ai_output.payload))
+    policy_hash = policy.policy_hash or sha256_hex(
+        canonical_json(policy.model_dump(exclude={"policy_hash"}, mode="json"))
+    )
+    idempotency_key = sha256_hex(f"{source_hash}:{output_hash}:{policy_hash}")
+
+    # 6. Redis read-through cache hit.
+    cached = await redis_coordinator.get_cached_receipt(idempotency_key)  # type: ignore[union-attr]
+    if cached is not None:
+        return JSONResponse(content=json.loads(cached.model_dump_json()))
+
+    # 7. PostgreSQL ledger hit (idempotent replay, no repair LLM re-invocation).
+    existing = await postgres_ledger.get_receipt(idempotency_key)  # type: ignore[union-attr]
+    if existing is not None:
+        await redis_coordinator.set_cached_receipt(idempotency_key, existing)  # type: ignore[union-attr]
+        return JSONResponse(content=json.loads(existing.model_dump_json()))
+
+    # 8. Acquire Redis distributed mutex.
+    worker_id = str(uuid.uuid4())
+    acquired = await redis_coordinator.acquire_lock(idempotency_key, worker_id)  # type: ignore[union-attr]
+    if not acquired:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "status": VerificationStatus.IN_PROGRESS_LOCKED.value,
+                "error_code": ErrorCode.LOCK_CONTENTION.value,
+                "message": "Verification already in progress for this identical payload",
+                "retry_after": 1,
+            },
+            headers={"Retry-After": "1"},
+        )
+
+    try:
+        # 9. Run pure Phase 1 verification engine.
+        resp: VerifyResponse = verify(verify_req, policy)
+
+        # 10. Write-before-deliver: persist to PostgreSQL BEFORE emitting PASS/FAIL.
+        await postgres_ledger.save_receipt(  # type: ignore[union-attr]
+            verify_req,
+            resp,
+            repair_attempts=0,
+            policy_version=policy.policy_version,
+        )
+
+        # 11. Warm the Redis cache only after the durable Postgres commit.
+        await redis_coordinator.set_cached_receipt(idempotency_key, resp)  # type: ignore[union-attr]
+
+        return JSONResponse(content=json.loads(resp.model_dump_json()))
+    except VerificationEvaluationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Any persistence/engine failure: 500, no cache population, no PASS returned.
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Verification failed to persist") from exc
+    finally:
+        # 12. Always release the Lua-guarded lock.
+        await redis_coordinator.release_lock(idempotency_key, worker_id)  # type: ignore[union-attr]
+
+
+@app.get("/v1/receipts/{idempotency_key}")
+async def get_receipt(idempotency_key: str) -> JSONResponse:
+    _require_services()
+    if not IDEMPOTENCY_KEY_RE.match(idempotency_key):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid idempotency_key format")
+
+    cached = await redis_coordinator.get_cached_receipt(idempotency_key)  # type: ignore[union-attr]
+    if cached is not None:
+        return JSONResponse(content=json.loads(cached.model_dump_json()))
+
+    existing = await postgres_ledger.get_receipt(idempotency_key)  # type: ignore[union-attr]
+    if existing is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found")
+
+    await redis_coordinator.set_cached_receipt(idempotency_key, existing)  # type: ignore[union-attr]
+    return JSONResponse(content=json.loads(existing.model_dump_json()))
+
+
+@app.post("/v1/policies/validate")
+async def validate_policy(body: dict[str, Any]) -> JSONResponse:
+    _require_services()
+    yaml_text = body.get("yaml_text")
+    policy_raw = body.get("policy")
+
+    if yaml_text is not None:
+        import yaml
+
+        try:
+            raw = yaml.safe_load(yaml_text)
+        except yaml.YAMLError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=f"Malformed YAML: {exc}") from exc
+    elif policy_raw is not None:
+        raw = policy_raw
+    else:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Provide 'policy' JSON or 'yaml_text'")
+
+    try:
+        policy: VerificationPolicy = load_policy_from_dict(raw)
+    except (PolicySyntaxError, PolicySecurityError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    return JSONResponse(content={"valid": True, "policy_hash": policy.policy_hash})
+
+
+@app.get("/health")
+async def health() -> JSONResponse:
+    _require_services()
+    redis_ok = False
+    pg_ok = False
+    try:
+        await redis_coordinator.ping()  # type: ignore[union-attr]
+        redis_ok = True
+    except Exception:  # connectivity failure
+        redis_ok = False
+    try:
+        await postgres_ledger.ping()  # type: ignore[union-attr]
+        pg_ok = True
+    except Exception:
+        pg_ok = False
+
+    if redis_ok and pg_ok:
+        return JSONResponse(content={"status": "healthy"})
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"status": "degraded", "redis": redis_ok, "postgres": pg_ok},
+    )

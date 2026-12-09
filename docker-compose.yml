@@ -1,0 +1,56 @@
+# ProofGate Phase 2 dev stack: PostgreSQL 16 + Redis 7 + ProofGate API.
+# Bring up:  docker compose up -d
+# Teardown: docker compose down -v
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: proofgate-postgres
+    environment:
+      POSTGRES_USER: proofgate
+      POSTGRES_PASSWORD: proofgate
+      POSTGRES_DB: proofgate
+    ports:
+      - "5432:5432"
+    volumes:
+      - proofgate_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U proofgate -d proofgate"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: proofgate-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    container_name: proofgate-api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://proofgate:proofgate@postgres:5432/proofgate
+      REDIS_URL: redis://redis:6379/0
+      LOG_LEVEL: info
+      POLICY_DIR: /app/config
+      MAX_PAYLOAD_BYTES: "2097152"
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+    command: ["uvicorn", "proofgate.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+volumes:
+  proofgate_pgdata:
