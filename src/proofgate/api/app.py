@@ -26,6 +26,8 @@ from proofgate import (
     ErrorCode,
     PolicySecurityError,
     PolicySyntaxError,
+    RepairConfig,
+    SurgicalRepairGraph,
     VerificationPolicy,
     VerifyRequest,
     VerifyResponse,
@@ -39,17 +41,19 @@ from proofgate.graph.builder import canonical_json, sha256_hex
 from proofgate.ledger.postgres import PostgresLedger, PsycopgConnectionAdapter, normalize_pg_dsn
 from proofgate.ledger.redis_lock import RedisCoordinator
 from proofgate.models import VerificationStatus
+from proofgate.repair.provider import LLMProvider
 
 # --- security constants -----------------------------------------------------
 
 POLICY_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
-IDEMPIOTENCY_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+IDEMPOTENCY_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # --- module-level service handles (populated in lifespan) -------------------
 
 settings: Settings | None = None
 redis_coordinator: RedisCoordinator | None = None
 postgres_ledger: PostgresLedger | None = None
+repair_provider: LLMProvider | None = None
 _redis_client: Any = None
 _pg_conn: Any = None
 
@@ -131,11 +135,13 @@ async def verify_endpoint(request: Request) -> JSONResponse:
     # 4. Build validated VerifyRequest.
     try:
         ai_output = AIOutputInput.model_validate(ai_output_raw)
+        repair_cfg = RepairConfig.model_validate(payload.get("repair") or {})
         verify_req = VerifyRequest(
             request_id=request_id,
             policy_id=policy_id,
             source_data=source_data,
             ai_output=ai_output,
+            repair=repair_cfg,
         )
     except Exception as exc:  # pydantic ValidationError or ValueError
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -175,15 +181,29 @@ async def verify_endpoint(request: Request) -> JSONResponse:
         )
 
     try:
-        # 9. Run pure Phase 1 verification engine.
-        resp: VerifyResponse = verify(verify_req, policy)
+        # 9. Run verification engine (or bounded surgical repair when requested).
+        repair_attempts = 0
+        initial_violations = None
+        if verify_req.repair.enabled:
+            if repair_provider is None:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Surgical repair requested but no LLM provider is configured",
+                )
+            repair_result = await SurgicalRepairGraph(repair_provider).run(verify_req, policy)
+            resp = repair_result.response
+            repair_attempts = repair_result.attempts
+            initial_violations = repair_result.initial_violations
+        else:
+            resp = verify(verify_req, policy)
 
-        # 10. Write-before-deliver: persist to PostgreSQL BEFORE emitting PASS/FAIL.
+        # 10. Write-before-deliver: persist to PostgreSQL BEFORE emitting PASS/FAIL/REPAIRED.
         await postgres_ledger.save_receipt(  # type: ignore[union-attr]
             verify_req,
             resp,
-            repair_attempts=0,
+            repair_attempts=repair_attempts,
             policy_version=policy.policy_version,
+            initial_violations=initial_violations,
         )
 
         # 11. Warm the Redis cache only after the durable Postgres commit.

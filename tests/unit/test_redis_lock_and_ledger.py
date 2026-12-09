@@ -150,6 +150,7 @@ class FakePostgresConnection:
                     "expected_value": params[7],
                     "delta": params[8],
                     "message": params[9],
+                    "repaired": params[10],
                 }
             )
         return None
@@ -165,7 +166,13 @@ class FakePostgresConnection:
     async def fetch(self, query: str, *params: Any) -> list[_Row]:
         if "claim_violations" in query:
             run_id = params[0]
-            return [_Row(v) for v in self.violations if v["audit_run_id"] == run_id]
+            only_unrepaired = "repaired = FALSE" in query
+            return [
+                _Row(v)
+                for v in self.violations
+                if v["audit_run_id"] == run_id
+                and (not only_unrepaired or not v.get("repaired", False))
+            ]
         return []
 
 

@@ -124,12 +124,20 @@ class PostgresLedger:
         *,
         repair_attempts: int = 0,
         policy_version: str = "1.0",
+        initial_violations: list[RuleViolation] | None = None,
     ) -> None:
         """Persist a verification run + violations in a single transaction."""
         run_id = uuid4()
-        violations_payload = [
-            _redact_violation(v.model_dump(mode="json")) for v in resp.violations
-        ]
+        if resp.status == VerificationStatus.REPAIRED and initial_violations:
+            violation_records = [
+                (_redact_violation(v.model_dump(mode="json")), True)
+                for v in initial_violations
+            ]
+        else:
+            violation_records = [
+                (_redact_violation(v.model_dump(mode="json")), False)
+                for v in resp.violations
+            ]
 
         async with self._conn.transaction():
             await self._conn.execute(
@@ -161,7 +169,7 @@ class PostgresLedger:
                 resp.verified_at,
             )
 
-            for violation in violations_payload:
+            for violation, was_repaired in violation_records:
                 await self._conn.execute(
                     """
                     INSERT INTO claim_violations (
@@ -180,7 +188,7 @@ class PostgresLedger:
                     violation.get("expected_value"),
                     violation.get("delta"),
                     violation["message"],
-                    False,
+                    was_repaired,
                 )
 
     async def get_receipt(self, idempotency_key: str) -> VerifyResponse | None:
@@ -204,7 +212,7 @@ class PostgresLedger:
             SELECT invariant_id, severity, error_code, claim_path,
                    claimed_value, expected_value, delta, message
             FROM claim_violations
-            WHERE audit_run_id = %s
+            WHERE audit_run_id = %s AND repaired = FALSE
             """,
             run_id,
         )

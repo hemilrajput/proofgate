@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from proofgate.errors import VerificationEvaluationError
+from proofgate.extractor.markdown import MarkdownClaimExtractor
 from proofgate.graph.builder import FactGraph, FactGraphBuilder, canonical_json, sha256_hex, to_decimal
 from proofgate.models import (
     CheckType,
@@ -30,11 +31,17 @@ def _extract_claims(request: VerifyRequest) -> dict[str, Any]:
         if not isinstance(request.ai_output.payload, dict):
             raise ValueError("JSON ai_output.payload must be a dictionary")
         return request.ai_output.payload
-    raise NotImplementedError("Markdown claim extraction is scheduled for Phase 3")
+    if request.ai_output.format == "markdown":
+        if not isinstance(request.ai_output.payload, str):
+            raise ValueError("Markdown ai_output.payload must be a string")
+        return MarkdownClaimExtractor.extract(request.ai_output.payload).claims
+    raise ValueError(f"Unsupported ai_output format: {request.ai_output.format}")
 
 
 def _extract_citations(claims: dict[str, Any], target_fields: list[str] | None) -> list[tuple[str, str]]:
-    fields = target_fields if target_fields is not None else [k for k in claims if k.startswith("cited_")]
+    fields = list(target_fields) if target_fields is not None else [k for k in claims if k.startswith("cited_")]
+    if "cited_entities" in claims and "cited_entities" not in fields:
+        fields.append("cited_entities")
     refs: list[tuple[str, str]] = []
     for field_name in fields:
         if field_name not in claims:
