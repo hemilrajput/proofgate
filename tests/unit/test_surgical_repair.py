@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
+import json
+
 import pytest
 
 from proofgate import (
@@ -12,6 +15,9 @@ from proofgate import (
 )
 from proofgate.models import RepairConfig, VerificationPolicy
 from proofgate.repair import FakeRepairProvider, SurgicalRepairGraph
+from tests.unit.test_redis_lock_and_ledger import _make_request, _restore_app_module, _setup_app_context
+
+app_module = importlib.import_module("proofgate.api.app")
 
 POLICY_RAW = {
     "policy_name": "test_policy",
@@ -92,7 +98,55 @@ async def test_phantom_citation_introduced_by_repair_is_caught_on_reverify():
 
     resp = await graph.run()
 
-    # Initial state passes; after patch introduces ghost citation, re-verify fails.
+    # Initial state fails subtotal; after patch introduces ghost citation, re-verify fails.
     # With max_attempts=2 and always-returning-ghost, ends FAIL_CLOSED.
     assert resp.status == VerificationStatus.FAIL_CLOSED
     assert any(v.error_code.value == "PG_PHANTOM_CITATION" for v in resp.violations)
+
+
+@pytest.mark.asyncio
+async def test_api_verify_with_repair_persists_repaired_flag_and_receipt():
+    _, _, pg_conn, _ = _setup_app_context()
+    original_provider = getattr(app_module, "repair_provider", None)
+    app_module.repair_provider = FakeRepairProvider(
+        patch={"grand_total": 110.00, "cited_skus": ["SKU-101"]}
+    )
+    try:
+        body = json.dumps(
+            {
+                "request_id": "req_api_repair_v2",
+                "policy_id": "default_policies",
+                "source_data": {
+                    "invoice_id": "INV-1",
+                    "line_items": [{"sku": "SKU-101", "amount": "100.00"}],
+                    "discount_amount": "0.00",
+                },
+                "ai_output": {
+                    "format": "json",
+                    "payload": {
+                        "cited_invoice_id": "INV-1",
+                        "cited_skus": ["SKU-101"],
+                        "subtotal": 100.00,
+                        "tax_amount": 10.00,
+                        "discount_amount": 0.00,
+                        "grand_total": 999.00,
+                    },
+                },
+                "repair": {"enabled": True, "max_attempts": 2},
+            }
+        ).encode("utf-8")
+
+        resp = await app_module.verify_endpoint(_make_request(body))
+        assert resp.status_code == 200
+        data = json.loads(resp.body)
+        assert data["status"] == "REPAIRED"
+        assert len(pg_conn.violations) == 1
+        assert pg_conn.violations[0]["repaired"] is True
+
+        receipt = await app_module.get_receipt(data["idempotency_key"])
+        assert receipt.status_code == 200
+        assert json.loads(receipt.body)["status"] == "REPAIRED"
+        assert json.loads(receipt.body)["violations"] == []
+    finally:
+        app_module.repair_provider = original_provider
+        _restore_app_module()

@@ -99,11 +99,11 @@ class MarkdownClaimExtractor:
             # Markdown table block: header -> separator -> data rows.
             if self._TABLE_ROW.match(stripped):
                 table_start = idx + 1  # 1-based line number of header
-                rows = self._consume_table(lines, idx)
+                rows, next_idx = self._consume_table(lines, idx)
                 if rows:
                     claims["items"] = rows
-                    spans["$.items"] = (table_start, idx + len(rows))
-                idx += len(rows)
+                    spans["$.items"] = (table_start, next_idx)
+                idx = max(idx + 1, next_idx)
                 continue
 
             # Key/Value metric line: "- Subtotal: $420.50"
@@ -125,12 +125,12 @@ class MarkdownClaimExtractor:
 
     def _consume_table(
         self, lines: list[str], start_idx: int
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], int]:
         """Consume a Markdown table block starting at a header row."""
         header_line = lines[start_idx]
         header_cells = [c.strip() for c in self._split_table_cells(header_line)]
         if not header_cells:
-            return []
+            return [], start_idx + 1
 
         idx = start_idx + 1
         # Skip the separator row (|---|---|).
@@ -148,7 +148,7 @@ class MarkdownClaimExtractor:
         if rows:
             # Attach line-span provenance on the first row for repair targeting.
             rows[0]["_source_lines"] = (table_start_line + 1, idx)
-        return rows
+        return rows, idx
 
     @staticmethod
     def _split_table_cells(row: str) -> list[str]:

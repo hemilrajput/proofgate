@@ -9,6 +9,7 @@ the sole authority on whether a repair passed.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -106,7 +107,7 @@ class OpenAICompatibleProvider:
         payload_repr = (
             current_payload
             if isinstance(current_payload, str)
-            else __import__("json").dumps(current_payload, indent=2)
+            else json.dumps(current_payload, indent=2)
         )
         return (
             "You are a surgical repair assistant. Fix ONLY the failing fields below.\n"
@@ -119,20 +120,18 @@ class OpenAICompatibleProvider:
 
     @staticmethod
     def _extract_patch(text: str, output_format: Literal["json", "markdown"]) -> Any:
-        import json as _json
-
         if output_format == "markdown":
             return text
         try:
-            return _json.loads(text)
-        except (_json.JSONDecodeError, ValueError):
+            return json.loads(text)
+        except (json.JSONDecodeError, ValueError):
             # Best-effort: extract the first JSON object block.
             start = text.find("{")
             end = text.rfind("}")
             if start != -1 and end != -1 and end > start:
                 try:
-                    return _json.loads(text[start : end + 1])
-                except (_json.JSONDecodeError, ValueError):
+                    return json.loads(text[start : end + 1])
+                except (json.JSONDecodeError, ValueError):
                     return {"raw": text}
             return {"raw": text}
 

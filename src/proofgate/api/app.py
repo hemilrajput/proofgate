@@ -190,10 +190,10 @@ async def verify_endpoint(request: Request) -> JSONResponse:
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Surgical repair requested but no LLM provider is configured",
                 )
-            repair_result = await SurgicalRepairGraph(repair_provider).run(verify_req, policy)
-            resp = repair_result.response
-            repair_attempts = repair_result.attempts
-            initial_violations = repair_result.initial_violations
+            repair_graph = SurgicalRepairGraph(verify_req, policy, repair_provider)
+            resp = await repair_graph.run()
+            repair_attempts = repair_graph.attempts
+            initial_violations = repair_graph.initial_violations
         else:
             resp = verify(verify_req, policy)
 

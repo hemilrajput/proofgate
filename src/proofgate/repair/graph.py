@@ -7,6 +7,7 @@ The graph runs offline without the LangGraph package (each node is a plain metho
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from proofgate.errors import VerificationEvaluationError
@@ -39,6 +40,7 @@ class _RepairState:
     last_response: VerifyResponse | None = None
     status: VerificationStatus = VerificationStatus.FAIL
     violations: list[RuleViolation] = field(default_factory=list)
+    initial_violations: list[RuleViolation] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.current_payload = self.request.ai_output
@@ -64,6 +66,14 @@ class SurgicalRepairGraph:
             provider=provider,
             max_attempts=request.repair.max_attempts,
         )
+
+    @property
+    def attempts(self) -> int:
+        return self._state.attempts
+
+    @property
+    def initial_violations(self) -> list[RuleViolation]:
+        return list(self._state.initial_violations)
 
     # ------------------------------------------------------------------ #
     # Entry point
@@ -107,14 +117,31 @@ class SurgicalRepairGraph:
             repair=self._state.request.repair,
         )
         resp = VerifierEngine.verify(request, self._state.policy)
-        self._state.last_response = resp
         self._state.violations = resp.violations
+        if not self._state.initial_violations and resp.status != VerificationStatus.PASS:
+            self._state.initial_violations = list(resp.violations)
+
         if resp.status == VerificationStatus.PASS:
-            self._state.status = (
-                VerificationStatus.REPAIRED if self._state.attempts > 0 else VerificationStatus.PASS
-            )
+            if self._state.attempts > 0:
+                from proofgate.graph.builder import canonical_json, sha256_hex
+
+                receipt_payload = canonical_json([v.model_dump(mode="json") for v in resp.violations])
+                sig = sha256_hex(
+                    f"{resp.idempotency_key}:{VerificationStatus.REPAIRED.value}:"
+                    f"{receipt_payload}:{resp.verified_at.isoformat()}"
+                )
+                resp = resp.model_copy(
+                    update={
+                        "status": VerificationStatus.REPAIRED,
+                        "receipt_signature": sig,
+                    }
+                )
+                self._state.status = VerificationStatus.REPAIRED
+            else:
+                self._state.status = VerificationStatus.PASS
         else:
             self._state.status = VerificationStatus.FAIL
+        self._state.last_response = resp
 
     def _extract_failed_nodes(
         self,
@@ -129,9 +156,21 @@ class SurgicalRepairGraph:
         source = fact_graph.normalized_source
 
         slice_: dict[str, Any] = {}
+        error_codes = {v.error_code for v in broken}
+        if ErrorCode.PHANTOM_CITATION in error_codes:
+            slice_["valid_entity_ids"] = sorted(fact_graph.entity_ids)
+        if ErrorCode.VARIANCE_DRIFT in error_codes:
+            for key in ("baseline_amount", "current_amount"):
+                if key in source:
+                    slice_[key] = source[key]
+        if error_codes & {ErrorCode.INVARIANT_MISMATCH, ErrorCode.MISSING_CLAIM_FIELD}:
+            if fact_graph.line_items:
+                slice_["line_items"] = fact_graph.line_items
+            for key in ("tax_rate", "tax_amount", "discount_amount", "subtotal", "grand_total"):
+                if key in source:
+                    slice_[key] = source[key]
         for v in broken:
             path = v.claim_path.lstrip("$.")
-            # Copy the top-level source field if present.
             if path in source:
                 slice_[path] = source[path]
         return broken, slice_
@@ -211,13 +250,21 @@ class SurgicalRepairGraph:
         )
         from proofgate.models import VerificationSummary
 
+        idempotency_key = sha256_hex(f"{source_hash}:{output_hash}:{policy_hash}")
+        verified_at = base.verified_at if base else datetime.now(UTC)
+        receipt_payload = canonical_json([v.model_dump(mode="json") for v in violations])
+        receipt_signature = sha256_hex(
+            f"{idempotency_key}:{VerificationStatus.FAIL_CLOSED.value}:"
+            f"{receipt_payload}:{verified_at.isoformat()}"
+        )
+
         resp = VerifyResponse(
             status=VerificationStatus.FAIL_CLOSED,
-            idempotency_key=sha256_hex(f"{source_hash}:{output_hash}:{policy_hash}"),
+            idempotency_key=idempotency_key,
             source_hash=source_hash,
             output_hash=output_hash,
             policy_hash=policy_hash,
-            receipt_signature=sha256_hex("fail-closed"),
+            receipt_signature=receipt_signature,
             summary=VerificationSummary(
                 total_rules_checked=len(violations),
                 passed=0,
@@ -226,7 +273,7 @@ class SurgicalRepairGraph:
             ),
             violations=violations,
             latency_ms=0.0,
-            verified_at=base.verified_at if base else None,
+            verified_at=verified_at,
         )
         self._state.status = VerificationStatus.FAIL_CLOSED
         self._state.last_response = resp
