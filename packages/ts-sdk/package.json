@@ -18,7 +18,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && tsc tests/client.test.ts --outDir dist --module NodeNext --target ES2022 --moduleResolution NodeNext --esModuleInterop --skipLibCheck --types node --declaration false && node --test dist/client.test.js"
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/client.test.js"
   },
   "engines": {
     "node": ">=20.0.0"

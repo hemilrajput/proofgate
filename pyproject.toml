@@ -35,8 +35,8 @@ repair = [
   "httpx>=0.28,<1.0",
 ]
 dev = [
-  "pytest>=8.3,<9.0",
-  "pytest-asyncio>=0.24,<1.0",
+  "pytest>=8.4,<10.0",
+  "pytest-asyncio>=1.0,<2.0",
   "ruff>=0.8,<1.0",
 ]
 
@@ -47,6 +47,7 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = ["integration: Docker-backed integration tests"]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100
