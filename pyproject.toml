@@ -15,7 +15,7 @@ authors = [
 keywords = ["ai-reliability", "guardrails", "deterministic-verification", "ast", "audit", "llm"]
 dependencies = [
   "pydantic>=2.10,<3.0",
-  "pyyaml>=6.0,<7.0",
+  "pyyaml>=6.0.4,<7.0",
 ]
 
 [project.scripts]
