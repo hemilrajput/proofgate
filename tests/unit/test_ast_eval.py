@@ -69,3 +69,9 @@ def test_reports_division_by_zero_and_missing_fields() -> None:
 
     with pytest.raises(VerificationEvaluationError):
         SafeASTEvaluator.evaluate("claim.nonexistent >= 0", _sample_context())
+
+
+def test_within_helper_function():
+    ctx = {"claim": {"grand_total": "110.01", "subtotal": "100.00", "tax_amount": "10.00"}}
+    assert SafeASTEvaluator.evaluate("within(claim.grand_total, claim.subtotal + claim.tax_amount, 0.01)", ctx) is True
+    assert SafeASTEvaluator.evaluate("within(claim.grand_total, claim.subtotal + claim.tax_amount, 0.005)", ctx) is False

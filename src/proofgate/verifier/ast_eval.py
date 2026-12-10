@@ -23,6 +23,7 @@ ALLOWED_FUNCTIONS: dict[str, Any] = {
     "sum": lambda items: sum(items, Decimal("0")),
     "len": len,
     "Decimal": lambda val: Decimal(str(val)),
+    "within": lambda actual, expected, tol: abs(Decimal(str(actual)) - Decimal(str(expected))) <= Decimal(str(tol)),
 }
 
 BINARY_OPS: dict[type[ast.operator], Any] = {
