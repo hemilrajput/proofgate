@@ -168,6 +168,40 @@ def _cmd_list_packs(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_explain(args: argparse.Namespace) -> int:
+    from proofgate.models import VerifyResponse
+
+    receipt_data = json.loads(Path(args.receipt_path).read_text(encoding="utf-8"))
+    resp = VerifyResponse.model_validate(receipt_data)
+
+    print(
+        f"Verification {resp.status.value}: "
+        f"{resp.summary.passed}/{resp.summary.total_rules_checked} rules passed, "
+        f"{resp.summary.blocking_failures} blocking, {resp.summary.warnings} warnings "
+        f"({resp.latency_ms:.3f} ms)."
+    )
+    if resp.coverage is not None:
+        pct = round(resp.coverage.coverage_ratio * 100, 1)
+        print(
+            f"Coverage: {resp.coverage.extracted_claims}/{resp.coverage.total_numeric_tokens} "
+            f"claims extracted ({pct}%)."
+        )
+    if resp.violations:
+        print("Violations:")
+        for v in resp.violations:
+            print(
+                f"  - [{v.severity.value}] {v.invariant_id} ({v.error_code.value}) "
+                f"at {v.claim_path}: {v.message}"
+            )
+    if resp.repair_lineage is not None:
+        lin = resp.repair_lineage
+        print(
+            f"Repair: {lin.total_attempts} attempt(s), "
+            f"aborted={lin.aborted_reason or 'none'}."
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate deterministic AI verification CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -202,6 +236,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_packs.add_argument("--packs-dir", default="config/packs", help="Directory containing policy pack YAML files")
     p_packs.add_argument("--json", action="store_true")
     p_packs.set_defaults(func=_cmd_list_packs)
+
+    p_exp = sub.add_parser("explain", help="Narrate a VerifyResponse receipt JSON in plain English")
+    p_exp.add_argument("receipt_path", help="Path to VerifyResponse JSON file")
+    p_exp.set_defaults(func=_cmd_explain)
 
     return parser
 
