@@ -31,7 +31,7 @@ ledger = [
   "psycopg[binary]>=3.2,<4.0",
 ]
 repair = [
-  "langgraph>=0.2,<1.0",
+  "langgraph>=1.2.25,<2.0",
   "httpx>=0.28,<1.0",
 ]
 dev = [
