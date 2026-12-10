@@ -6,8 +6,9 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import httpx
 
@@ -24,7 +25,7 @@ def _load_source_json(path: Path) -> dict[str, Any]:
         raise FileNotFoundError(f"Source file not found: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
-        raise ValueError("Source JSON must be an object")
+        raise TypeError("Source JSON must be an object")
     return data
 
 
@@ -45,8 +46,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     try:
         policy = load_policy(args.policy)
         source_data = _load_source_json(Path(args.source))
-        ai_output = _load_ai_output(Path(args.output), args.format)
-    except (FileNotFoundError, ValueError, json.JSONDecodeError, PolicySyntaxError, PolicySecurityError) as exc:
+        ai_output = _load_ai_output(args.output if isinstance(args.output, Path) else Path(args.output), args.format)
+    except (FileNotFoundError, TypeError, ValueError, json.JSONDecodeError, PolicySyntaxError, PolicySecurityError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

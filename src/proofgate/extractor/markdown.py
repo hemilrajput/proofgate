@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, ClassVar
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +27,7 @@ class MarkdownClaimExtractor:
     # Human-readable Markdown label -> canonical claim key.
     # Order matters: longer/more-specific labels first so "grand total"
     # wins over "total" and "tax amount" wins over "tax".
-    _LABEL_MAP: dict[str, str] = {
+    _LABEL_MAP: ClassVar[dict[str, str]] = {
         "grand total": "grand_total",
         "discount amount": "discount_amount",
         "tax amount": "tax_amount",
@@ -142,7 +142,7 @@ class MarkdownClaimExtractor:
         while idx < len(lines) and self._TABLE_ROW.match(lines[idx].strip()):
             cells = [c.strip() for c in self._split_table_cells(lines[idx])]
             if len(cells) == len(header_cells):
-                rows.append(dict(zip(header_cells, cells)))
+                rows.append(dict(zip(header_cells, cells, strict=True)))
             idx += 1
 
         if rows:

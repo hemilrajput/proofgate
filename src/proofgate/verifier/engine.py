@@ -10,7 +10,13 @@ from typing import Any
 
 from proofgate.errors import VerificationEvaluationError
 from proofgate.extractor.markdown import MarkdownClaimExtractor
-from proofgate.graph.builder import FactGraph, FactGraphBuilder, canonical_json, sha256_hex, to_decimal
+from proofgate.graph.builder import (
+    FactGraph,
+    FactGraphBuilder,
+    canonical_json,
+    sha256_hex,
+    to_decimal,
+)
 from proofgate.models import (
     CheckType,
     ErrorCode,

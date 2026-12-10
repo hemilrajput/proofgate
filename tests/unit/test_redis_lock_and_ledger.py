@@ -6,29 +6,32 @@ All tests use in-memory fakes — zero Redis, PostgreSQL, network, or LLM calls.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-
-import importlib
+from typing import Any, Self
 
 import pytest
 
 from proofgate.graph.builder import canonical_json, sha256_hex
+from proofgate.ledger.postgres import (
+    PII_FIELD_TOKENS,
+    PostgresLedger,
+    _is_pii_field,
+    _redact_violation,
+)
+from proofgate.ledger.redis_lock import RedisCoordinator
 from proofgate.models import (
     AIOutputInput,
     ErrorCode,
-    RuleViolation,
     Severity,
     VerificationStatus,
     VerificationSummary,
     VerifyRequest,
     VerifyResponse,
 )
-from proofgate.ledger.postgres import PostgresLedger, PII_FIELD_TOKENS, _is_pii_field, _redact_violation
-from proofgate.ledger.redis_lock import RedisCoordinator
 
 # Import the API module object (not the FastAPI instance bound as
 # `proofgate.api.app` by api/__init__.py) so we can monkeypatch route handlers.
@@ -55,10 +58,10 @@ class _Row:
 class _NullTransaction:
     """Async context manager stub for fake connection.transaction()."""
 
-    async def __aenter__(self) -> "_NullTransaction":
+    async def __aenter__(self) -> Self:
         return self
 
-    async def __aexit__(self, *args: Any) -> None:
+    async def __aexit__(self, *args: object) -> None:
         return None
 
 
@@ -418,7 +421,7 @@ async def test_payload_too_large_returns_413():
 
 @pytest.mark.asyncio
 async def test_write_before_deliver_postgres_failure_returns_500_and_no_cache():
-    settings, redis_coord, pg_conn, redis_client = _setup_app_context(fail_save=True)
+    _settings, _redis_coord, _pg_conn, redis_client = _setup_app_context(fail_save=True)
     try:
         # Monkeypatch verify with a SYNC stand-in: verify_endpoint calls it without await.
         original_verify = app_module.verify
@@ -446,7 +449,7 @@ async def test_write_before_deliver_postgres_failure_returns_500_and_no_cache():
 
 @pytest.mark.asyncio
 async def test_concurrent_storm_triggers_verify_exactly_once():
-    _, redis_coord, pg_conn, _ = _setup_app_context()
+    _, _redis_coord, _pg_conn, _ = _setup_app_context()
     try:
         original_verify = app_module.verify
         call_count = {"n": 0}

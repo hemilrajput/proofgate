@@ -6,7 +6,6 @@ from typing import Any, Protocol, runtime_checkable
 
 from proofgate.models import VerifyResponse
 
-
 # Lua compare-and-delete: only the worker that owns the lock may delete it.
 # This prevents an expired lock from deleting another worker's active mutex.
 RELEASE_LOCK_LOCK_LUA = """

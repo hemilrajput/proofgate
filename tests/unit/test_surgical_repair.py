@@ -15,7 +15,11 @@ from proofgate import (
 )
 from proofgate.models import RepairConfig, VerificationPolicy
 from proofgate.repair import FakeRepairProvider, SurgicalRepairGraph
-from tests.unit.test_redis_lock_and_ledger import _make_request, _restore_app_module, _setup_app_context
+from tests.unit.test_redis_lock_and_ledger import (
+    _make_request,
+    _restore_app_module,
+    _setup_app_context,
+)
 
 app_module = importlib.import_module("proofgate.api.app")
 

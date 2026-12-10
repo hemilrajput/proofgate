@@ -32,7 +32,13 @@ from proofgate.repair import (
     RepairResult,
     SurgicalRepairGraph,
 )
-from proofgate.verifier import SafeASTEvaluator, VerifierEngine, load_policy, load_policy_from_dict, verify
+from proofgate.verifier import (
+    SafeASTEvaluator,
+    VerifierEngine,
+    load_policy,
+    load_policy_from_dict,
+    verify,
+)
 
 __version__ = "0.1.0"
 

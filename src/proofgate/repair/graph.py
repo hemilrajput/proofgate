@@ -8,19 +8,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 
 from proofgate.errors import VerificationEvaluationError
-from proofgate.extractor.markdown import MarkdownClaimExtractor
-from proofgate.graph.builder import FactGraphBuilder
+from proofgate.graph.builder import FactGraphBuilder, canonical_json, sha256_hex
 from proofgate.models import (
     ErrorCode,
     RuleViolation,
     Severity,
+    VerificationPolicy,
     VerificationStatus,
+    VerificationSummary,
     VerifyRequest,
     VerifyResponse,
-    VerificationPolicy,
 )
 from proofgate.repair.provider import LLMProvider, RepairLLMResult
 from proofgate.verifier.engine import VerifierEngine
@@ -233,22 +233,13 @@ class SurgicalRepairGraph:
         violations = list(base.violations) if base else []
         violations.append(exhausted)
 
-        from proofgate.graph.builder import canonical_json, sha256_hex
-
         source_hash = sha256_hex(canonical_json(self._state.request.source_data))
-        output_hash = sha256_hex(
-            canonical_json(
-                self._state.current_payload.payload
-                if isinstance(self._state.current_payload.payload, dict)
-                else self._state.current_payload.payload
-            )
-        )
+        output_hash = sha256_hex(canonical_json(self._state.current_payload.payload))
         policy_hash = self._state.policy.policy_hash or sha256_hex(
             canonical_json(
                 self._state.policy.model_dump(exclude={"policy_hash"}, mode="json")
             )
         )
-        from proofgate.models import VerificationSummary
 
         idempotency_key = sha256_hex(f"{source_hash}:{output_hash}:{policy_hash}")
         verified_at = base.verified_at if base else datetime.now(UTC)

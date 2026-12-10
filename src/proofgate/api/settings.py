@@ -18,7 +18,7 @@ class Settings:
     max_payload_bytes: int
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         return cls(
             database_url=os.getenv(
                 "DATABASE_URL",

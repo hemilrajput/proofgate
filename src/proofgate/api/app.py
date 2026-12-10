@@ -30,7 +30,6 @@ from proofgate import (
     SurgicalRepairGraph,
     VerificationPolicy,
     VerifyRequest,
-    VerifyResponse,
     load_policy,
     load_policy_from_dict,
     verify,

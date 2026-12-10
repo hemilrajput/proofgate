@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 from psycopg import AsyncConnection
 from redis.asyncio import from_url as redis_from_url
 
@@ -55,21 +56,27 @@ def _valid_verify_body(request_id: str) -> dict[str, Any]:
     }
 
 
-@pytest.fixture(scope="module")
+@pytest_asyncio.fixture
 async def pg_conn():
     raw = await AsyncConnection.connect(DATABASE_URL, autocommit=True)
-    yield PsycopgConnectionAdapter(raw)
+    adapter = PsycopgConnectionAdapter(raw)
+    await adapter.execute(
+        "DELETE FROM audit_runs WHERE request_id IN (%s, %s)",
+        "req_integration_1",
+        "req_integration_2",
+    )
+    yield adapter
     await raw.close()
 
 
-@pytest.fixture(scope="module")
+@pytest_asyncio.fixture
 async def redis_client():
     client = redis_from_url(REDIS_URL, decode_responses=True)
     yield client
     await client.aclose()
 
 
-@pytest.fixture(scope="module", autouse=True)
+@pytest_asyncio.fixture(autouse=True)
 async def flush_integration_keys(redis_client):
     """Clear pg:lock/* and pg:result/* keys so runs are hermetic."""
     for pattern in ("pg:lock:*", "pg:result:*"):
@@ -84,11 +91,12 @@ async def flush_integration_keys(redis_client):
 
 
 @pytest.mark.integration
+@pytest.mark.asyncio
 async def test_concurrent_duplicate_verifies_produce_one_audit_row(pg_conn, redis_client):
     """10 concurrent identical POST /v1/verify -> exactly 1 audit_runs row."""
     body = _valid_verify_body("req_integration_1")
 
-    async with httpx.AsyncClient(base_url=API_BASE, timeout=10.0) as client:
+    async with httpx.AsyncClient(base_url=API_BASE, timeout=10.0, trust_env=False) as client:
         responses = await asyncio.gather(
             *[client.post("/v1/verify", json=body) for _ in range(10)]
         )
@@ -105,9 +113,10 @@ async def test_concurrent_duplicate_verifies_produce_one_audit_row(pg_conn, redi
 
 
 @pytest.mark.integration
+@pytest.mark.asyncio
 async def test_receipt_retrieval_and_ledger_roundtrip(pg_conn):
     """A successful verify is retrievable via GET /v1/receipts/{key}."""
-    async with httpx.AsyncClient(base_url=API_BASE, timeout=10.0) as client:
+    async with httpx.AsyncClient(base_url=API_BASE, timeout=10.0, trust_env=False) as client:
         resp = await client.post("/v1/verify", json=_valid_verify_body("req_integration_2"))
         assert resp.status_code == 200
         key = resp.json()["idempotency_key"]
@@ -125,8 +134,9 @@ async def test_receipt_retrieval_and_ledger_roundtrip(pg_conn):
 
 
 @pytest.mark.integration
+@pytest.mark.asyncio
 async def test_health_endpoint_healthy():
-    async with httpx.AsyncClient(base_url=API_BASE, timeout=10.0) as client:
+    async with httpx.AsyncClient(base_url=API_BASE, timeout=10.0, trust_env=False) as client:
         resp = await client.get("/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "healthy"

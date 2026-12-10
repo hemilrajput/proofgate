@@ -20,15 +20,15 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from proofgate import AIOutputInput, VerifyRequest, load_policy, verify  # noqa: E402
-from proofgate.graph.builder import canonical_json  # noqa: E402
+from proofgate import AIOutputInput, VerifyRequest, load_policy, verify
+from proofgate.graph.builder import canonical_json
 
 
 def _percentile(values: list[float], pct: float) -> float:
     if not values:
         return 0.0
     ordered = sorted(values)
-    idx = min(len(ordered) - 1, max(0, int(round((pct / 100.0) * (len(ordered) - 1)))))
+    idx = min(len(ordered) - 1, max(0, round((pct / 100.0) * (len(ordered) - 1))))
     return ordered[idx]
 
 
