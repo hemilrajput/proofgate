@@ -96,6 +96,12 @@ class VerificationSummary(BaseModel):
     blocking_failures: int
 
 
+class ExtractionCoverage(BaseModel):
+    extracted_claims: int
+    total_numeric_tokens: int
+    coverage_ratio: float
+
+
 class VerifyResponse(BaseModel):
     status: VerificationStatus
     idempotency_key: str
@@ -106,6 +112,7 @@ class VerifyResponse(BaseModel):
     ed25519_signature: str | None = None
     summary: VerificationSummary
     violations: list[RuleViolation] = Field(default_factory=list)
+    coverage: ExtractionCoverage | None = None
     repair_lineage: RepairLineage | None = None
     latency_ms: float
     verified_at: datetime

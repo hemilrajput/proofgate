@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import time
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -20,6 +21,7 @@ from proofgate.graph.builder import (
 from proofgate.models import (
     CheckType,
     ErrorCode,
+    ExtractionCoverage,
     InvariantRule,
     RuleViolation,
     Severity,
@@ -116,6 +118,7 @@ class VerifierEngine:
             f"{idempotency_key}:{status.value}:{receipt_payload}:{verified_at.isoformat()}"
         )
         latency_ms = round((time.perf_counter_ns() - start_ns) / 1_000_000, 3)
+        coverage = VerifierEngine._compute_coverage(request, claims)
 
         return VerifyResponse(
             status=status,
@@ -131,8 +134,30 @@ class VerifierEngine:
                 blocking_failures=blocking_failures,
             ),
             violations=violations,
+            coverage=coverage,
             latency_ms=latency_ms,
             verified_at=verified_at,
+        )
+
+    @staticmethod
+    def _compute_coverage(
+        request: VerifyRequest, claim_payload: dict[str, Any]
+    ) -> ExtractionCoverage:
+        if request.ai_output.format == "json":
+            count = len(claim_payload)
+            return ExtractionCoverage(
+                extracted_claims=count,
+                total_numeric_tokens=count,
+                coverage_ratio=1.0,
+            )
+        raw = request.ai_output.payload if isinstance(request.ai_output.payload, str) else ""
+        total_tokens = len(re.findall(r"\b\d[\d.,]*\b", raw))
+        extracted = len(claim_payload)
+        ratio = 1.0 if total_tokens == 0 else round(min(1.0, extracted / total_tokens), 4)
+        return ExtractionCoverage(
+            extracted_claims=extracted,
+            total_numeric_tokens=total_tokens,
+            coverage_ratio=ratio,
         )
 
     @staticmethod
