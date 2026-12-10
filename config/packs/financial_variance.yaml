@@ -1,0 +1,28 @@
+policy_id: "financial_variance"
+policy_name: "Financial Variance & P&L"
+policy_version: "1.0"
+numeric_tolerances:
+  currency_abs: 0.01
+  pct_abs: 0.1
+
+invariants:
+  - id: "FIN-001"
+    name: "Gross Profit Equation"
+    description: "Revenue - COGS must equal Gross Profit."
+    check_type: "AST_EXPR"
+    expr: "abs((claim.revenue - claim.cogs) - claim.gross_profit) <= 0.01"
+    severity: "BLOCKING"
+
+  - id: "FIN-002"
+    name: "Operating Income Equation"
+    description: "Gross Profit - Operating Expenses must equal Operating Income."
+    check_type: "AST_EXPR"
+    expr: "abs((claim.gross_profit - claim.operating_expenses) - claim.operating_income) <= 0.01"
+    severity: "BLOCKING"
+
+  - id: "FIN-003"
+    name: "Non-Negative Key Figures"
+    description: "Revenue, COGS, and operating expenses cannot be negative."
+    check_type: "AST_EXPR"
+    expr: "claim.revenue >= 0 and claim.cogs >= 0 and claim.operating_expenses >= 0"
+    severity: "BLOCKING"

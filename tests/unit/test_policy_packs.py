@@ -117,3 +117,83 @@ def test_clinical_dosage_pack_pass_and_fail():
     )
     assert bad.status == VerificationStatus.FAIL
     assert bad.summary.blocking_failures == 1
+
+
+def test_inventory_reconciliation_pack_pass_and_fail():
+    policy = load_policy(PACKS_DIR / "inventory_reconciliation.yaml")
+    source = {
+        "total_value": "500.00",
+        "line_items": [{"sku": "SKU-A", "qty": 10, "amount": "500.00"}],
+    }
+
+    ok = verify(
+        VerifyRequest(
+            request_id="inv-1",
+            policy_id="inventory_reconciliation",
+            source_data=source,
+            ai_output=AIOutputInput(
+                format="json",
+                payload={"total_quantity": 10, "total_value": 500.00, "cited_skus": ["SKU-A"]},
+            ),
+        ),
+        policy,
+    )
+    assert ok.status == VerificationStatus.PASS
+
+    bad = verify(
+        VerifyRequest(
+            request_id="inv-2",
+            policy_id="inventory_reconciliation",
+            source_data=source,
+            ai_output=AIOutputInput(
+                format="json",
+                payload={"total_quantity": 99, "total_value": 500.00, "cited_skus": ["SKU-GHOST"]},
+            ),
+        ),
+        policy,
+    )
+    assert bad.status == VerificationStatus.FAIL
+    assert bad.summary.blocking_failures == 2
+
+
+def test_financial_variance_pack_pass_and_fail():
+    policy = load_policy(PACKS_DIR / "financial_variance.yaml")
+    ok = verify(
+        VerifyRequest(
+            request_id="fin-1",
+            policy_id="financial_variance",
+            source_data={},
+            ai_output=AIOutputInput(
+                format="json",
+                payload={
+                    "revenue": 1000.00,
+                    "cogs": 400.00,
+                    "gross_profit": 600.00,
+                    "operating_expenses": 250.00,
+                    "operating_income": 350.00,
+                },
+            ),
+        ),
+        policy,
+    )
+    assert ok.status == VerificationStatus.PASS
+
+    bad = verify(
+        VerifyRequest(
+            request_id="fin-2",
+            policy_id="financial_variance",
+            source_data={},
+            ai_output=AIOutputInput(
+                format="json",
+                payload={
+                    "revenue": 1000.00,
+                    "cogs": 400.00,
+                    "gross_profit": 999.00,
+                    "operating_expenses": 250.00,
+                    "operating_income": 350.00,
+                },
+            ),
+        ),
+        policy,
+    )
+    assert bad.status == VerificationStatus.FAIL

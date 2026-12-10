@@ -1,0 +1,30 @@
+policy_id: "inventory_reconciliation"
+policy_name: "Inventory Reconciliation"
+policy_version: "1.0"
+numeric_tolerances:
+  currency_abs: 0.01
+  pct_abs: 0.5
+
+invariants:
+  - id: "INV-STOCK-001"
+    name: "Total Quantity Match"
+    description: "Claimed total_quantity must match sum of line_items.qty."
+    check_type: "AST_EXPR"
+    expr: "abs(sum(line_items.qty) - claim.total_quantity) <= 0"
+    severity: "BLOCKING"
+
+  - id: "INV-STOCK-002"
+    name: "Total Value Match"
+    description: "Claimed total_value must match source.total_value within tolerance."
+    check_type: "AST_EXPR"
+    expr: "abs(claim.total_value - source.total_value) <= 0.01"
+    severity: "BLOCKING"
+
+  - id: "INV-STOCK-003"
+    name: "SKU Citations Grounding"
+    description: "Every cited SKU must exist in the ground-truth FactGraph."
+    check_type: "GROUNDING_REF"
+    claim_path: "$.cited_skus"
+    source_path: "$.line_items[*].sku"
+    severity: "BLOCKING"
+    when_present: true
