@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS audit_runs (
     repair_attempts    INTEGER NOT NULL DEFAULT 0,
     latency_ms         NUMERIC(10, 3) NOT NULL,
     receipt_signature  CHAR(64) NOT NULL,
+    prev_receipt_hash  CHAR(64),
     verified_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

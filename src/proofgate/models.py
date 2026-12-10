@@ -103,6 +103,7 @@ class VerifyResponse(BaseModel):
     output_hash: str
     policy_hash: str
     receipt_signature: str
+    ed25519_signature: str | None = None
     summary: VerificationSummary
     violations: list[RuleViolation] = Field(default_factory=list)
     repair_lineage: RepairLineage | None = None

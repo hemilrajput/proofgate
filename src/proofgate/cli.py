@@ -124,6 +124,24 @@ def _cmd_inspect_receipt(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify_receipt(args: argparse.Namespace) -> int:
+    from proofgate.crypto import verify_receipt_ed25519
+    from proofgate.models import VerifyResponse
+
+    receipt_data = json.loads(Path(args.receipt_path).read_text(encoding="utf-8"))
+    resp = VerifyResponse.model_validate(receipt_data)
+    if not resp.ed25519_signature:
+        print("INVALID: receipt has no ed25519_signature", file=sys.stderr)
+        return 2
+
+    pubkey_pem = Path(args.pubkey).read_bytes()
+    if verify_receipt_ed25519(resp, resp.ed25519_signature, pubkey_pem):
+        print(f"VALID: idempotency_key={resp.idempotency_key}")
+        return 0
+    print("INVALID: Ed25519 signature verification failed", file=sys.stderr)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate deterministic AI verification CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -148,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rec.add_argument("--timeout", type=float, default=10.0)
     p_rec.add_argument("--json", action="store_true")
     p_rec.set_defaults(func=_cmd_inspect_receipt)
+
+    p_vrec = sub.add_parser("verify-receipt", help="Verify a receipt JSON file offline with an Ed25519 public key")
+    p_vrec.add_argument("receipt_path", help="Path to VerifyResponse JSON file")
+    p_vrec.add_argument("--pubkey", required=True, help="Path to Ed25519 PEM public key")
+    p_vrec.set_defaults(func=_cmd_verify_receipt)
 
     return parser
 
