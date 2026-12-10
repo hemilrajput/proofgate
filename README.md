@@ -70,7 +70,8 @@ proofgate/
 ```bash
 # Create virtual environment
 python -m venv .venv
-.venv\Scripts\activate
+source .venv/bin/activate  # macOS / Linux
+# .venv\Scripts\activate   # Windows
 
 # Install package with dev and service extras
 pip install -e ".[dev,api,ledger,repair]"
@@ -95,7 +96,7 @@ policy = load_policy(Path("config/default_policies.yaml"))
 
 req = VerifyRequest(
     request_id="req_quickstart_1",
-    policy_id="standard_audit_report",
+    policy_id="default_policies",
     source_data={
         "invoice_id": "INV-2026-0042",
         "currency": "USD",
@@ -169,6 +170,7 @@ curl -X POST http://localhost:8000/v1/verify \
     "source_data": {
       "invoice_id": "INV-1",
       "line_items": [{"sku": "SKU-1", "amount": "100.00"}],
+      "tax_rate": "0.10",
       "discount_amount": "0.00"
     },
     "ai_output": {
@@ -197,6 +199,7 @@ const receipt = await client.verify({
   source_data: {
     invoice_id: "INV-1",
     line_items: [{ sku: "SKU-1", amount: "100.00" }],
+    tax_rate: "0.10",
     discount_amount: "0.00",
   },
   ai_output: {
@@ -225,6 +228,67 @@ python examples/catch_and_heal_demo.py
 ```
 
 Runs out-of-the-box with zero API keys (`FakeRepairProvider`), injects a `+$50.00` total error and a phantom `SKU-999` citation into a 15-item invoice, prints the `RuleViolation` diff table, surgically repairs only the two broken nodes, and emits the final SHA-256 `receipt_signature`. Completes in < 2s.
+
+```text
+ProofGate 10-second demo — catch & heal
+
+Ground-truth invoice: INV-2026-DEMO-001 (15 line items)
+AI draft grand_total: 3250.0  (expected 3200.00)
+AI draft citations:   16  (one phantom: SKU-999)
+
+INTERCEPTION — status=FAIL  blocking=2  latency=0.572 ms
+
+ProofGate RuleViolation diff table:
+Invariant              Code                       Claim path         Claimed      Expected
+------------------------------------------------------------------------------------------
+INV-002                PG_INVARIANT_MISMATCH      $.grand_total      None         -             Invariant 'grand_total_equation' evaluated to False
+INV-004                PG_PHANTOM_CITATION        $.cited_skus[15]   SKU-999      -             Phantom citation 'SKU-999' does not exist in ground-truth FactGraph
+
+REPAIRED
+Attempts: 1  Repair tokens used: 2  (full-prompt retry est. ~1200 tokens -> savings ~1198 tokens)
+Final receipt_signature: a62f6ad268922de955a7e3da6f6349ede8255450841b45e00b3e581d71ccfef8
+Idempotency key:         468138a0ed9ed29f476f9189cd391e95db4f7b2a32b67e08cb3893ff48c4e454
+
+Only the two broken nodes were patched; all 13 passing line items untouched.
+```
+
+### Beyond JSON: Unstructured Markdown Verification
+
+ProofGate also deterministically extracts currency figures, tables, and `[ID:...]` entity citations from raw LLM Markdown prose:
+
+```python
+md_report = """
+### Invoice Summary [INV-2026-0042]
+| SKU | Amount |
+|---|---|
+| SKU-101 | $300.00 |
+| SKU-205 | $120.50 |
+
+- **Subtotal**: $420.50
+- **Tax**: $42.05
+- **Discount**: $20.50
+- **Grand Total**: $442.05
+"""
+
+resp = verify(
+    VerifyRequest(
+        request_id="req_md_1",
+        policy_id="default_policies",
+        source_data={
+            "invoice_id": "INV-2026-0042",
+            "line_items": [
+                {"sku": "SKU-101", "amount": "300.00"},
+                {"sku": "SKU-205", "amount": "120.50"},
+            ],
+            "tax_rate": "0.10",
+            "discount_amount": "20.50",
+        },
+        ai_output=AIOutputInput(format="markdown", payload=md_report),
+    ),
+    policy,
+)
+assert resp.status == VerificationStatus.PASS
+```
 
 ---
 
