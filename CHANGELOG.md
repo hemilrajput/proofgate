@@ -26,4 +26,5 @@
 
 ### CI/CD & Launch Tooling
 - GitHub Actions workflow (`.github/workflows/ci.yml`) covering Python `3.11`–`3.13`, Node `20`/`22` TS SDK, and Postgres/Redis integration tests.
+- Governance & security tooling (`SECURITY.md`, `.github/CODEOWNERS`, `.github/PULL_REQUEST_TEMPLATE.md`, issue templates, and Dependabot).
 - Runnable 10-second offline demo (`examples/catch_and_heal_demo.py`).

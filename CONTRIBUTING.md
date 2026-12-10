@@ -31,12 +31,15 @@ npm run typecheck
 npm test
 ```
 
-## Pull Request Checklist
+## Pull Request & Branch Rules
 
-1. Add or update unit tests in `tests/unit/` covering happy path, edge cases, and fail-closed/security behavior.
-2. Run `python -m pytest tests/unit -v` and confirm all tests pass with zero skipped assertions.
-3. Run `ruff check src tests benchmarks` when `ruff` is installed.
-4. Use concise conventional-imperative commit subjects (e.g., `feat(ledger): add redis atomic mutex lock`).
+`main` is a protected branch—do not push directly to `main` once branch protection is enabled:
+
+1. Branch from `main` using a scoped prefix (`feat/*`, `fix/*`, `docs/*`, `chore/*`).
+2. Add or update unit tests in `tests/unit/` covering happy path, edge cases, and fail-closed/security behavior.
+3. Run `python -m pytest tests/unit -v`, `ruff check src tests benchmarks`, and `python benchmarks/run_eval.py --verify-thresholds` locally.
+4. Open a Pull Request using `.github/PULL_REQUEST_TEMPLATE.md`; all 6 CI checks (`Python 3.11`, `Python 3.12`, `Python 3.13`, `TypeScript SDK (Node 20)`, `TypeScript SDK (Node 22)`, `Integration (Docker)`) and code-owner review (`@hemilrajput`) must pass before merge.
+5. Use concise conventional-imperative commit subjects (e.g., `feat(ledger): add redis atomic mutex lock`).
 
 ## License
 

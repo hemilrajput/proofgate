@@ -107,3 +107,4 @@ flowchart LR
 1. [x] **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated `ruff` lint, `pytest` across Python `3.11`–`3.13`, benchmark threshold checks, TypeScript SDK (`Node 20`/`22`), and Docker Postgres 16 + Redis 7 integration tests (`6/6` passing).
 2. [x] **10-Second Interactive Demo (`examples/catch_and_heal_demo.py`):** Offline runnable demo showing a deliberate LLM math lie + phantom SKU caught, diffed, and surgically repaired (`REPAIRED`).
 3. [x] **Launch Documentation (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`):** Verified benchmark table, multi-interface quickstarts, and clean contributor guide.
+4. [x] **Repository Governance & Branch Protection:** `SECURITY.md`, `.github/CODEOWNERS`, PR/issue templates, Dependabot, and `main` protection rules requiring all 6 CI checks.

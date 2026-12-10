@@ -1,5 +1,9 @@
 # ProofGate
 
+[![CI](https://github.com/hemilrajput/proofgate/actions/workflows/ci.yml/badge.svg)](https://github.com/hemilrajput/proofgate/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
 **Deterministic AI Output Verification & Audit Proof Engine**
 
 ProofGate sits between any LLM (Claude, OpenAI, local models) and your production database or users. Instead of trusting "LLM-as-a-Judge" heuristics, ProofGate extracts structured claims from AI outputs and verifies every number, calculation, citation, and invariant deterministically against your ground-truth source data—producing a cryptographically hashed **Audit Proof Receipt** and surgically repairing only failed sections.
@@ -35,6 +39,12 @@ flowchart LR
 
 ```text
 proofgate/
+├── .github/
+│   ├── workflows/ci.yml                  # Python 3.11-3.13, Node 20/22 TS SDK & Docker integration CI
+│   ├── CODEOWNERS                        # Maintainer review ownership (@hemilrajput)
+│   ├── dependabot.yml                    # Weekly pip, npm, and GitHub Actions dependency updates
+│   ├── PULL_REQUEST_TEMPLATE.md          # Verification, security & clean-room PR checklist
+│   └── ISSUE_TEMPLATE/                   # Structured bug report & feature request templates
 ├── benchmarks/                           # 120-case synthetic dataset, eval runner & results
 ├── config/
 │   └── default_policies.yaml             # Declarative verification invariants & tolerances
@@ -44,6 +54,9 @@ proofgate/
 ├── packages/ts-sdk/                      # @proofgate/sdk typed TypeScript client
 ├── src/proofgate/                        # Core engine, extractor, ledger, repair, CLI & API
 ├── tests/                                # Unit, security, and Docker integration tests
+├── CHANGELOG.md                          # Release history
+├── CONTRIBUTING.md                       # Local dev setup, test & PR workflow rules
+├── SECURITY.md                           # Vulnerability disclosure & security invariants
 ├── docker-compose.yml                    # Local Postgres 16 + Redis 7 + API dev stack
 ├── Dockerfile                            # Slim production API image
 ├── pyproject.toml                        # Package metadata and dependencies
@@ -226,6 +239,13 @@ Runs out-of-the-box with zero API keys (`FakeRepairProvider`), injects a `+$50.0
 - [Benchmarks & Demo](docs/07_BENCHMARKS_AND_DEMO.md) — 120-case synthetic dataset methodology and launch evaluation.
 - [Coding Standards](docs/CODING_STANDARDS.md) — Typing, docstrings, error handling, security, and testing rules.
 - [Phase Playbooks](docs/phases/README.md) — Milestone-by-milestone engineering blueprints.
+
+---
+
+## Contributing & Security
+
+- Contribution workflow, branch rules, and testing requirements: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Vulnerability reporting and AST/ledger security guarantees: [SECURITY.md](SECURITY.md)
 
 ---
 
