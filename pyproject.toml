@@ -14,6 +14,7 @@ authors = [
 ]
 keywords = ["ai-reliability", "guardrails", "deterministic-verification", "ast", "audit", "llm"]
 dependencies = [
+  "cryptography>=44.0,<47.0",
   "pydantic>=2.14.4,<3.0",
   "pyyaml>=6.0.4,<7.0",
 ]
