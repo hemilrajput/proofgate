@@ -1,0 +1,21 @@
+policy_id: "clinical_dosage"
+policy_name: "Clinical Dosage Safety Verification"
+policy_version: "1.0"
+numeric_tolerances:
+  currency_abs: 0.001
+  pct_abs: 0.001
+
+invariants:
+  - id: "MED-001"
+    name: "Dosage Upper Bound"
+    description: "Recommended daily_dose_mg must not exceed max_safe_dose_mg."
+    check_type: "AST_EXPR"
+    expr: "claim.daily_dose_mg <= source.max_safe_dose_mg"
+    severity: "BLOCKING"
+
+  - id: "MED-002"
+    name: "Dosage Lower Bound"
+    description: "Recommended daily_dose_mg must be at least min_effective_dose_mg."
+    check_type: "AST_EXPR"
+    expr: "claim.daily_dose_mg >= source.min_effective_dose_mg"
+    severity: "BLOCKING"

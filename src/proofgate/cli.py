@@ -142,6 +142,32 @@ def _cmd_verify_receipt(args: argparse.Namespace) -> int:
     return 2
 
 
+def _cmd_list_packs(args: argparse.Namespace) -> int:
+    packs_dir = Path(args.packs_dir)
+    if not packs_dir.is_dir():
+        print(f"ERROR: packs directory not found: {packs_dir}", file=sys.stderr)
+        return 1
+
+    packs = []
+    for path in sorted(packs_dir.glob("*.yaml")):
+        policy = load_policy(path)
+        packs.append(
+            {
+                "file": path.name,
+                "policy_name": policy.policy_name,
+                "policy_version": policy.policy_version,
+                "rules": len(policy.invariants),
+            }
+        )
+
+    if args.json:
+        print(json.dumps(packs, indent=2))
+    else:
+        for p in packs:
+            print(f"{p['file']}: {p['policy_name']} (v{p['policy_version']}, {p['rules']} rules)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="proofgate", description="ProofGate deterministic AI verification CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -171,6 +197,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_vrec.add_argument("receipt_path", help="Path to VerifyResponse JSON file")
     p_vrec.add_argument("--pubkey", required=True, help="Path to Ed25519 PEM public key")
     p_vrec.set_defaults(func=_cmd_verify_receipt)
+
+    p_packs = sub.add_parser("list-packs", help="List and validate built-in domain policy packs")
+    p_packs.add_argument("--packs-dir", default="config/packs", help="Directory containing policy pack YAML files")
+    p_packs.add_argument("--json", action="store_true")
+    p_packs.set_defaults(func=_cmd_list_packs)
 
     return parser
 

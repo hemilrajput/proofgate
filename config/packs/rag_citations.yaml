@@ -1,0 +1,22 @@
+policy_id: "rag_citations"
+policy_name: "RAG Citation & Grounding Verification"
+policy_version: "1.0"
+numeric_tolerances:
+  currency_abs: 0.01
+  pct_abs: 0.01
+
+invariants:
+  - id: "RAG-001"
+    name: "Citation Count Bound"
+    description: "Claimed citation_count cannot exceed retrieved chunk count."
+    check_type: "AST_EXPR"
+    expr: "claim.citation_count <= source.chunk_count"
+    severity: "BLOCKING"
+
+  - id: "RAG-002"
+    name: "Minimum Relevance Score"
+    description: "Claimed avg_relevance_score must meet source.min_relevance_score."
+    check_type: "AST_EXPR"
+    expr: "claim.avg_relevance_score >= source.min_relevance_score"
+    severity: "WARNING"
+    when_present: true

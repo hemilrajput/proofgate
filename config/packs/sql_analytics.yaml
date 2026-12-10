@@ -1,0 +1,22 @@
+policy_id: "sql_analytics"
+policy_name: "SQL Analytics Summary Verification"
+policy_version: "1.0"
+numeric_tolerances:
+  currency_abs: 0.01
+  pct_abs: 0.005
+
+invariants:
+  - id: "SQL-001"
+    name: "Row Count Match"
+    description: "Claimed row_count must match actual SQL result row_count."
+    check_type: "AST_EXPR"
+    expr: "claim.row_count == source.row_count"
+    severity: "BLOCKING"
+
+  - id: "SQL-002"
+    name: "Aggregate Total Match"
+    description: "Claimed total_revenue must match SQL aggregate within tolerance."
+    check_type: "AST_EXPR"
+    expr: "abs(claim.total_revenue - source.total_revenue) <= 0.01"
+    severity: "BLOCKING"
+    when_present: true
