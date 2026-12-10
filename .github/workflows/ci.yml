@@ -10,7 +10,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
----
 # Job 1: Python core — lint + unit tests + benchmark thresholds across 3.11/3.12/3.13
 jobs:
   python-core:
