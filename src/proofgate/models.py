@@ -47,7 +47,27 @@ class AIOutputInput(BaseModel):
 
 class RepairConfig(BaseModel):
     enabled: bool = False
-    max_attempts: int = Field(default=2, ge=1, le=5)
+    max_attempts: int = Field(default=3, ge=1, le=5)
+    max_tokens: int | None = Field(default=None, ge=1)
+    failure_mode: Literal["FAIL_CLOSED", "FAIL_OPEN"] = "FAIL_CLOSED"
+
+
+class RepairAttemptRecord(BaseModel):
+    attempt_number: int
+    target_nodes: list[str]
+    patch_diff: str
+    violations_before: int
+    violations_after: int
+    accepted: bool
+    rejection_reason: str | None = None
+
+
+class RepairLineage(BaseModel):
+    original_output_hash: str
+    final_output_hash: str
+    total_attempts: int
+    aborted_reason: str | None = None
+    attempts: list[RepairAttemptRecord] = Field(default_factory=list)
 
 
 class VerifyRequest(BaseModel):
@@ -85,6 +105,7 @@ class VerifyResponse(BaseModel):
     receipt_signature: str
     summary: VerificationSummary
     violations: list[RuleViolation] = Field(default_factory=list)
+    repair_lineage: RepairLineage | None = None
     latency_ms: float
     verified_at: datetime
 

@@ -14,6 +14,8 @@ from proofgate.errors import VerificationEvaluationError
 from proofgate.graph.builder import FactGraphBuilder, canonical_json, sha256_hex
 from proofgate.models import (
     ErrorCode,
+    RepairAttemptRecord,
+    RepairLineage,
     RuleViolation,
     Severity,
     VerificationPolicy,
@@ -34,16 +36,22 @@ class _RepairState:
     policy: VerificationPolicy
     provider: LLMProvider
     max_attempts: int
+    max_tokens: int | None
+    failure_mode: str
     attempts: int = 0
     repair_tokens_used: int = 0
-    current_payload: Any = field(init=False)
-    last_response: VerifyResponse | None = None
+    original_output_hash: str = ""
+    best_payload: Any = field(init=False)
+    best_response: VerifyResponse | None = None
     status: VerificationStatus = VerificationStatus.FAIL
     violations: list[RuleViolation] = field(default_factory=list)
     initial_violations: list[RuleViolation] = field(default_factory=list)
+    attempt_records: list[RepairAttemptRecord] = field(default_factory=list)
+    aborted_reason: str | None = None
 
     def __post_init__(self) -> None:
-        self.current_payload = self.request.ai_output
+        self.best_payload = self.request.ai_output
+        self.original_output_hash = sha256_hex(canonical_json(self.request.ai_output.payload))
 
 
 class SurgicalRepairGraph:
@@ -65,6 +73,8 @@ class SurgicalRepairGraph:
             policy=policy,
             provider=provider,
             max_attempts=request.repair.max_attempts,
+            max_tokens=request.repair.max_tokens,
+            failure_mode=request.repair.failure_mode,
         )
 
     @property
@@ -81,67 +91,75 @@ class SurgicalRepairGraph:
 
     async def run(self) -> VerifyResponse:
         """Execute the bounded repair loop and return a final receipt."""
-        # 1. verify_node
-        await self._verify_node()
+        initial_resp = self._verify_payload(self._state.best_payload)
+        self._state.best_response = initial_resp
+        self._state.violations = list(initial_resp.violations)
 
-        # Loop: extract -> budget guard -> patch -> re-verify.
+        if initial_resp.status == VerificationStatus.PASS:
+            self._state.status = VerificationStatus.PASS
+            return initial_resp
+
+        self._state.initial_violations = list(initial_resp.violations)
+        self._state.status = VerificationStatus.FAIL
+
         while self._state.status not in (
             VerificationStatus.PASS,
             VerificationStatus.REPAIRED,
             VerificationStatus.FAIL_CLOSED,
         ):
-            # 2. extract_failed_nodes
-            broken_nodes, ground_truth_slice = self._extract_failed_nodes()
-
-            # 3. budget_guard
             if self._state.attempts >= self._state.max_attempts:
-                return self._fail_closed_node(broken_nodes)
+                self._state.aborted_reason = f"max_attempts ({self._state.max_attempts}) exhausted"
+                return self._handle_exhausted(self._state.violations)
 
-            # 4. surgical_patch_node + loop back to verify_node
-            await self._surgical_patch_node(broken_nodes, ground_truth_slice)
-            await self._verify_node()
+            if (
+                self._state.max_tokens is not None
+                and self._state.repair_tokens_used >= self._state.max_tokens
+            ):
+                self._state.aborted_reason = (
+                    f"max_tokens ({self._state.max_tokens}) budget exhausted"
+                )
+                return self._handle_exhausted(self._state.violations)
 
-        return self._state.last_response or self._build_fail_response()
+            broken_nodes, ground_truth_slice = self._extract_failed_nodes()
+            await self._surgical_patch_step(broken_nodes, ground_truth_slice)
+
+        return self._state.best_response or self._build_fail_response()
 
     # ------------------------------------------------------------------ #
     # Nodes
     # ------------------------------------------------------------------ #
 
-    async def _verify_node(self) -> None:
-        """Run VerifierEngine.verify; PASS/REPAIRED ends the loop."""
+    def _verify_payload(self, payload: Any) -> VerifyResponse:
+        """Run stateless VerifierEngine.verify on a candidate payload."""
         request = VerifyRequest(
             request_id=self._state.request.request_id,
             policy_id=self._state.request.policy_id,
             source_data=self._state.request.source_data,
-            ai_output=self._state.current_payload,
+            ai_output=payload,
             repair=self._state.request.repair,
         )
-        resp = VerifierEngine.verify(request, self._state.policy)
-        self._state.violations = resp.violations
-        if not self._state.initial_violations and resp.status != VerificationStatus.PASS:
-            self._state.initial_violations = list(resp.violations)
+        return VerifierEngine.verify(request, self._state.policy)
 
-        if resp.status == VerificationStatus.PASS:
-            if self._state.attempts > 0:
-                from proofgate.graph.builder import canonical_json, sha256_hex
+    @staticmethod
+    def _blocking_count(resp: VerifyResponse | None) -> int:
+        if resp is None:
+            return 0
+        return sum(1 for v in resp.violations if v.severity == Severity.BLOCKING)
 
-                receipt_payload = canonical_json([v.model_dump(mode="json") for v in resp.violations])
-                sig = sha256_hex(
-                    f"{resp.idempotency_key}:{VerificationStatus.REPAIRED.value}:"
-                    f"{receipt_payload}:{resp.verified_at.isoformat()}"
-                )
-                resp = resp.model_copy(
-                    update={
-                        "status": VerificationStatus.REPAIRED,
-                        "receipt_signature": sig,
-                    }
-                )
-                self._state.status = VerificationStatus.REPAIRED
-            else:
-                self._state.status = VerificationStatus.PASS
-        else:
-            self._state.status = VerificationStatus.FAIL
-        self._state.last_response = resp
+    @staticmethod
+    def _blocking_invariant_ids(resp: VerifyResponse | None) -> set[str]:
+        if resp is None:
+            return set()
+        return {v.invariant_id for v in resp.violations if v.severity == Severity.BLOCKING}
+
+    def _build_lineage(self, final_payload: Any) -> RepairLineage:
+        return RepairLineage(
+            original_output_hash=self._state.original_output_hash,
+            final_output_hash=sha256_hex(canonical_json(final_payload.payload)),
+            total_attempts=self._state.attempts,
+            aborted_reason=self._state.aborted_reason,
+            attempts=list(self._state.attempt_records),
+        )
 
     def _extract_failed_nodes(
         self,
@@ -175,24 +193,84 @@ class SurgicalRepairGraph:
                 slice_[path] = source[path]
         return broken, slice_
 
-    async def _surgical_patch_node(
+    async def _surgical_patch_step(
         self,
         broken_nodes: list[RuleViolation],
         ground_truth_slice: dict[str, Any],
     ) -> None:
-        """Ask the provider for a patch, merge only failing fields, track tokens."""
+        """Ask the provider for a patch, enforce monotonicity, and record lineage."""
         result: RepairLLMResult = await self._state.provider.repair_nodes(
             broken_nodes=broken_nodes,
             ground_truth_slice=ground_truth_slice,
-            current_payload=self._state.current_payload,
+            current_payload=self._state.best_payload,
             output_format=self._state.request.ai_output.format,
         )
 
         self._state.attempts += 1
         self._state.repair_tokens_used += result.prompt_tokens + result.completion_tokens
-        self._state.current_payload = self._merge_patch(
-            self._state.current_payload, result.patched_payload
+
+        candidate_payload = self._merge_patch(self._state.best_payload, result.patched_payload)
+        candidate_resp = self._verify_payload(candidate_payload)
+
+        before_blocking = self._blocking_count(self._state.best_response)
+        after_blocking = self._blocking_count(candidate_resp)
+        before_ids = self._blocking_invariant_ids(self._state.best_response)
+        after_ids = self._blocking_invariant_ids(candidate_resp)
+        regressed_ids = sorted(after_ids - before_ids)
+
+        accepted = (after_blocking < before_blocking) and not regressed_ids
+        rejection_reason: str | None = None
+        if not accepted:
+            if regressed_ids:
+                rejection_reason = f"Regression in invariant(s): {regressed_ids}"
+            else:
+                rejection_reason = (
+                    f"Non-monotonic: blocking failures {before_blocking} -> {after_blocking}"
+                )
+
+        patch_diff = (
+            canonical_json(result.patched_payload)
+            if isinstance(result.patched_payload, dict)
+            else str(result.patched_payload)
         )
+        self._state.attempt_records.append(
+            RepairAttemptRecord(
+                attempt_number=self._state.attempts,
+                target_nodes=[v.invariant_id for v in broken_nodes],
+                patch_diff=patch_diff,
+                violations_before=before_blocking,
+                violations_after=after_blocking,
+                accepted=accepted,
+                rejection_reason=rejection_reason,
+            )
+        )
+
+        if not accepted:
+            return
+
+        self._state.best_payload = candidate_payload
+        self._state.violations = list(candidate_resp.violations)
+
+        if candidate_resp.status == VerificationStatus.PASS:
+            receipt_payload = canonical_json(
+                [v.model_dump(mode="json") for v in candidate_resp.violations]
+            )
+            sig = sha256_hex(
+                f"{candidate_resp.idempotency_key}:{VerificationStatus.REPAIRED.value}:"
+                f"{receipt_payload}:{candidate_resp.verified_at.isoformat()}"
+            )
+            candidate_resp = candidate_resp.model_copy(
+                update={
+                    "status": VerificationStatus.REPAIRED,
+                    "receipt_signature": sig,
+                    "repair_lineage": self._build_lineage(candidate_payload),
+                }
+            )
+            self._state.status = VerificationStatus.REPAIRED
+        else:
+            self._state.status = VerificationStatus.FAIL
+
+        self._state.best_response = candidate_resp
 
     def _merge_patch(
         self,
@@ -215,6 +293,48 @@ class SurgicalRepairGraph:
     # Terminal nodes
     # ------------------------------------------------------------------ #
 
+    def _handle_exhausted(self, broken_nodes: list[RuleViolation]) -> VerifyResponse:
+        """Honor FAIL_CLOSED vs FAIL_OPEN when repair budget is exhausted."""
+        if self._state.failure_mode == "FAIL_OPEN":
+            return self._fail_open_node(broken_nodes)
+        return self._fail_closed_node(broken_nodes)
+
+    def _fail_open_node(self, broken_nodes: list[RuleViolation]) -> VerifyResponse:
+        """Return last best output with a WARNING when failure_mode=FAIL_OPEN."""
+        base = self._state.best_response
+        if base is None:
+            raise VerificationEvaluationError("Repair graph ended without a verification response.")
+        warning = RuleViolation(
+            invariant_id="REPAIR-EXHAUSTED",
+            severity=Severity.WARNING,
+            error_code=ErrorCode.REPAIR_EXHAUSTED,
+            claim_path="$.repair",
+            claimed_value=str(self._state.attempts),
+            expected_value=str(self._state.max_attempts),
+            message=(
+                f"FAIL_OPEN: {self._state.aborted_reason}; "
+                f"returning last best output with {len(broken_nodes)} remaining violation(s)."
+            ),
+        )
+        violations = list(base.violations) + [warning]
+        summary = base.summary.model_copy(
+            update={
+                "total_rules_checked": base.summary.total_rules_checked + 1,
+                "warnings": base.summary.warnings + 1,
+            }
+        )
+        resp = base.model_copy(
+            update={
+                "status": VerificationStatus.FAIL,
+                "violations": violations,
+                "summary": summary,
+                "repair_lineage": self._build_lineage(self._state.best_payload),
+            }
+        )
+        self._state.status = VerificationStatus.FAIL
+        self._state.best_response = resp
+        return resp
+
     def _fail_closed_node(self, broken_nodes: list[RuleViolation]) -> VerifyResponse:
         """Exhausted retries -> FAIL_CLOSED, never leak unverified claims."""
         exhausted = RuleViolation(
@@ -225,16 +345,16 @@ class SurgicalRepairGraph:
             claimed_value=str(self._state.attempts),
             expected_value=str(self._state.max_attempts),
             message=(
-                f"Surgical repair exhausted {self._state.max_attempts} attempt(s); "
+                f"Surgical repair exhausted ({self._state.aborted_reason}); "
                 f"{len(broken_nodes)} invariant(s) still failing."
             ),
         )
-        base = self._state.last_response
+        base = self._state.best_response
         violations = list(base.violations) if base else []
         violations.append(exhausted)
 
         source_hash = sha256_hex(canonical_json(self._state.request.source_data))
-        output_hash = sha256_hex(canonical_json(self._state.current_payload.payload))
+        output_hash = sha256_hex(canonical_json(self._state.best_payload.payload))
         policy_hash = self._state.policy.policy_hash or sha256_hex(
             canonical_json(
                 self._state.policy.model_dump(exclude={"policy_hash"}, mode="json")
@@ -263,15 +383,16 @@ class SurgicalRepairGraph:
                 blocking_failures=len(violations),
             ),
             violations=violations,
+            repair_lineage=self._build_lineage(self._state.best_payload),
             latency_ms=0.0,
             verified_at=verified_at,
         )
         self._state.status = VerificationStatus.FAIL_CLOSED
-        self._state.last_response = resp
+        self._state.best_response = resp
         return resp
 
     def _build_fail_response(self) -> VerifyResponse:
-        base = self._state.last_response
+        base = self._state.best_response
         if base is None:
             raise VerificationEvaluationError("Repair graph ended without a verification response.")
         return base

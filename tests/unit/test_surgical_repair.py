@@ -105,7 +105,9 @@ async def test_phantom_citation_introduced_by_repair_is_caught_on_reverify():
     # Initial state fails subtotal; after patch introduces ghost citation, re-verify fails.
     # With max_attempts=2 and always-returning-ghost, ends FAIL_CLOSED.
     assert resp.status == VerificationStatus.FAIL_CLOSED
-    assert any(v.error_code.value == "PG_PHANTOM_CITATION" for v in resp.violations)
+    assert resp.repair_lineage is not None
+    assert not resp.repair_lineage.attempts[0].accepted
+    assert "Regression" in (resp.repair_lineage.attempts[0].rejection_reason or "")
 
 
 @pytest.mark.asyncio
