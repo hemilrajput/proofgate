@@ -108,6 +108,78 @@ print(f"receipt_signature={resp.receipt_signature}")
 
 ---
 
+## Benchmarks
+
+Measured offline on the deterministic 120-case synthetic dataset (`seed=2026`):
+
+| Metric | ProofGate Core |
+|---|---|
+| Total Cases | 120 |
+| Scoped Hallucination Recall | 100.00% (100/100) |
+| Clean Baseline False Positives | 0.00% (0/20) |
+| Determinism (2-run identical receipts) | 100.00% |
+| Mean Latency | 0.647 ms |
+| P50 Latency | 0.429 ms |
+| P95 Latency | 1.177 ms |
+
+Full results: [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) |
+Generator: [`benchmarks/generate_dataset.py`](benchmarks/generate_dataset.py) |
+Eval runner: [`benchmarks/run_eval.py`](benchmarks/run_eval.py)
+
+---
+
+## Quickstarts — every interface
+
+### Python library (`verify()`)
+
+See the Phase 1 quickstart above.
+
+### HTTP API (`POST /v1/verify`)
+
+```bash
+# Start the service
+docker compose up -d
+
+# Verify an AI output
+curl -X POST http://localhost:8000/v1/verify \
+  -H "Content-Type: application/json" \
+  -d '{
+    "request_id": "req_http_1",
+    "policy_id": "default_policies",
+    "source_data": {"invoice_id": "INV-1", "line_items": [{"sku": "SKU-1", "amount": "100.00"}]},
+    "ai_output": {"format": "json", "payload": {"subtotal": 100.00}}
+  }'
+```
+
+### TypeScript SDK (`@proofgate/sdk`)
+
+```ts
+import { ProofGateClient } from "@proofgate/sdk";
+
+const client = new ProofGateClient("http://localhost:8000");
+const receipt = await client.verify({
+  request_id: "req_ts_1",
+  policy_id: "default_policies",
+  source_data: { invoice_id: "INV-1", line_items: [{ sku: "SKU-1", amount: "100.00" }] },
+  ai_output: { format: "json", payload: { subtotal: 100.00 } },
+});
+console.log(receipt.status); // "PASS"
+```
+
+Build the SDK: `cd packages/ts-sdk && npm ci && npm run build`.
+
+---
+
+### 10-second catch & heal demo
+
+```bash
+python examples/catch_and_heal_demo.py
+```
+
+Runs out-of-the-box with zero API keys (`FakeRepairProvider`), injects a `+$50.00` total error and a phantom `SKU-999` citation into a 15-item invoice, prints the `RuleViolation` diff table, surgically repairs only the two broken nodes, and emits the final SHA-256 `receipt_signature`. Completes in < 2s.
+
+---
+
 ## License
 
 MIT License — Copyright (c) 2026 Hemil Rajput. See [LICENSE](LICENSE).

@@ -34,7 +34,7 @@ def _extract_claims(request: VerifyRequest) -> dict[str, Any]:
     if request.ai_output.format == "markdown":
         if not isinstance(request.ai_output.payload, str):
             raise ValueError("Markdown ai_output.payload must be a string")
-        return MarkdownClaimExtractor.extract(request.ai_output.payload).claims
+        return MarkdownClaimExtractor().extract(request.ai_output.payload).claims
     raise ValueError(f"Unsupported ai_output format: {request.ai_output.format}")
 
 

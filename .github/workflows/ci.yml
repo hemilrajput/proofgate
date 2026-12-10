@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+---
+# Job 1: Python core — lint + unit tests + benchmark thresholds across 3.11/3.12/3.13
+jobs:
+  python-core:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install ProofGate with dev + api extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,api]"
+
+      - name: Lint with ruff
+        run: ruff check src tests benchmarks
+
+      - name: Run unit test suite
+        run: python -m pytest tests/unit -v
+
+      - name: Verify benchmark thresholds
+        run: python benchmarks/run_eval.py --verify-thresholds
+
+  # Job 2: TypeScript SDK — typecheck, test, build on Node 20 & 22
+  ts-sdk:
+    name: TypeScript SDK (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: "npm"
+          cache-dependency-path: "packages/ts-sdk/package-lock.json"
+
+      - name: Install TS SDK dependencies
+        working-directory: packages/ts-sdk
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: packages/ts-sdk
+        run: npm run typecheck
+
+      - name: Test
+        working-directory: packages/ts-sdk
+        run: npm test
+
+      - name: Build
+        working-directory: packages/ts-sdk
+        run: npm run build
+
+  # Job 3: Integration — real Postgres 16 + Redis 7 service containers
+  integration-docker:
+    name: Integration (Docker)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: proofgate
+          POSTGRES_PASSWORD: proofgate
+          POSTGRES_DB: proofgate
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U proofgate -d proofgate"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install ProofGate with dev + api + ledger extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,api,ledger]"
+
+      - name: Run integration test suite
+        env:
+          DATABASE_URL: postgresql+psycopg://proofgate:proofgate@localhost:5432/proofgate
+          REDIS_URL: redis://localhost:6379/0
+          PROOFGATE_API_BASE: http://localhost:8000
+        run: |
+          pip install httpx
+          python -m pytest tests/integration -v

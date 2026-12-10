@@ -1,4 +1,6 @@
-"""Deterministic claim extractors for semi-structured AI outputs."""
+"""Markdown claim extractor package (zero-LLM deterministic parsing)."""
+
+from __future__ import annotations
 
 from proofgate.extractor.markdown import ExtractedMarkdownClaims, MarkdownClaimExtractor
 

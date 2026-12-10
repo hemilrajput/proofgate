@@ -1,152 +1,219 @@
-"""Deterministic zero-LLM Markdown claim, table, and citation extractor."""
+"""Deterministic Markdown claim extractor (zero LLM calls).
+
+Parses semi-structured Markdown audit reports into structured claims plus
+line-span provenance, so surgical repair knows exactly which lines to patch
+without touching valid passing prose. Never calls an LLM.
+"""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
-
-# Matches standard bullet or bold key-value lines like:
-# "- Subtotal: $420.50", "**Grand Total:** USD 1,442.05", "Variance: -12.4%"
-KV_LINE_RE = re.compile(
-    r"^\s*(?:[-*+]|\d+\.)?\s*(?:\*\*|__)?([A-Za-z][A-Za-z0-9 _/-]{1,60}?)(?:\*\*|__)?\s*:\s*(.+?)\s*$"
-)
-
-# Matches explicit [ID:XYZ-123] tags or structured alphanumeric codes like INV-2026-0042, SKU-101.
-TAG_ID_RE = re.compile(r"\[ID:([A-Za-z0-9_-]+)\]")
-ENTITY_ID_RE = re.compile(r"\b(?:INV|SKU|ORD|CUST|TXN|PROD|REF)-[A-Za-z0-9-]+\b")
-
-# Matches currency/decimal amounts including optional parentheses for negatives: ($20.50) or -$1,240.50
-NUMERIC_VALUE_RE = re.compile(
-    r"^\s*(?:\*{1,2}|`)?\s*(\(?)([+-]?)\s*(?:[$€£₹]|USD|EUR|GBP|INR)?\s*([+-]?[0-9][0-9,]*(?:\.[0-9]+)?)\s*(%)?(\)?)\s*(?:\*{1,2}|`)?\s*$",
-    re.IGNORECASE,
-)
-
-KEY_ALIASES: dict[str, str] = {
-    "variance": "reported_variance_pct",
-    "variance_pct": "reported_variance_pct",
-    "reported_variance": "reported_variance_pct",
-    "delta_pct": "reported_variance_pct",
-}
-
-
-def _normalize_key(raw_key: str) -> str:
-    cleaned = raw_key.strip().strip("*_`").lower()
-    normalized = re.sub(r"[\s/-]+", "_", cleaned).strip("_")
-    return KEY_ALIASES.get(normalized, normalized)
-
-
-def _parse_scalar(raw_val: str) -> Any:
-    stripped = raw_val.strip().strip("`")
-    match = NUMERIC_VALUE_RE.match(stripped)
-    if not match:
-        return stripped
-
-    open_paren, lead_sign, digits, _pct, close_paren = match.groups()
-    is_paren_neg = bool(open_paren and close_paren)
-    sign = "-" if (is_paren_neg or lead_sign == "-") else ""
-    clean_digits = digits.lstrip("+-").replace(",", "")
-    if sign and clean_digits.startswith("-"):
-        sign = ""
-    return f"{sign}{clean_digits}"
-
-
-def _is_table_separator(line: str) -> bool:
-    stripped = line.strip()
-    if "|" not in stripped:
-        return False
-    cells = [c.strip() for c in stripped.strip("|").split("|")]
-    return bool(cells) and all(re.fullmatch(r":?-{2,}:?", c) for c in cells)
-
-
-def _split_table_row(line: str) -> list[str]:
-    return [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
 
 
 @dataclass(frozen=True, slots=True)
 class ExtractedMarkdownClaims:
-    """Extracted structured claims plus line-level provenance for surgical repair."""
+    """Structured claims pulled from Markdown plus line-span provenance."""
 
     claims: dict[str, Any]
-    source_spans: dict[str, tuple[int, int]] = field(default_factory=dict)
-    lines: list[str] = field(default_factory=list)
+    source_spans: dict[str, tuple[int, int]]
 
 
 class MarkdownClaimExtractor:
-    """Extracts typed numeric claims, Markdown tables, and entity citations deterministically."""
+    """Parse Markdown audit reports into structured claims without an LLM."""
 
-    @staticmethod
-    def extract(markdown_text: str) -> ExtractedMarkdownClaims:
-        if not isinstance(markdown_text, str):
-            raise ValueError("Markdown ai_output.payload must be a string")
+    # Human-readable Markdown label -> canonical claim key.
+    # Order matters: longer/more-specific labels first so "grand total"
+    # wins over "total" and "tax amount" wins over "tax".
+    _LABEL_MAP: dict[str, str] = {
+        "grand total": "grand_total",
+        "discount amount": "discount_amount",
+        "tax amount": "tax_amount",
+        "subtotal": "subtotal",
+        "tax": "tax_amount",
+        "discount": "discount_amount",
+        "reported variance pct": "reported_variance_pct",
+        "variance pct": "reported_variance_pct",
+        "reported variance": "reported_variance_pct",
+    }
 
-        lines = markdown_text.splitlines()
+    # Currency symbols and ISO codes to strip before numeric conversion.
+    _CURRENCY_SYMBOLS = re.compile(r"[\$€£₹]\s*")
+    _ISO_CURRENCY = re.compile(r"\b(USD|EUR|GBP|INR)\s*", re.IGNORECASE)
+    _COMMAS = re.compile(r",")
+
+    # Line-level patterns.
+    _KV_LINE = re.compile(r"^(?:\s*[-*•]?\s*)(.*?):\s*(.*?)\s*$")
+    _TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
+    _SEPARATOR_ROW = re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
+
+    # Citation / entity patterns.
+    _BRACKET_CITATION = re.compile(r"\[ID:([A-Za-z0-9_-]+)\]")
+    _BACKTICK_CITATION = re.compile(r"`([A-Za-z0-9_-]+)`")
+    _ENTITY_ID = re.compile(
+        r"\b(INV|SKU|CUST|ORD|TXN|ACC|REF)[-_][A-Za-z0-9]+\b"
+    )
+
+    # Percent variance: +15.2% / -12.4%.
+    _PERCENT = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*%")
+
+    # ------------------------------------------------------------------ #
+    # Public API
+    # ------------------------------------------------------------------ #
+
+    def extract(self, text: str) -> ExtractedMarkdownClaims:
+        """Extract deterministic claims and line spans from Markdown text."""
         claims: dict[str, Any] = {}
-        source_spans: dict[str, tuple[int, int]] = {}
-        cited_entities: list[str] = []
-        seen_entities: set[str] = set()
+        spans: dict[str, tuple[int, int]] = {}
 
-        def _add_entity(entity: str) -> None:
-            if entity and entity not in seen_entities:
-                seen_entities.add(entity)
-                cited_entities.append(entity)
+        lines = text.split("\n")
 
+        # 1. Line-by-line: key/value metrics and Markdown tables.
+        self._scan_lines(lines, claims, spans)
+
+        # 2. Whole-text: inline citations (bracket / backtick / entity ID).
+        cited = self._extract_citations(text)
+        if cited:
+            claims["cited_entities"] = cited
+            spans["$.cited_entities"] = (1, len(lines))
+
+        return ExtractedMarkdownClaims(claims=claims, source_spans=spans)
+
+    # ------------------------------------------------------------------ #
+    # Line scanning
+    # ------------------------------------------------------------------ #
+
+    def _scan_lines(
+        self,
+        lines: list[str],
+        claims: dict[str, Any],
+        spans: dict[str, tuple[int, int]],
+    ) -> None:
         idx = 0
         while idx < len(lines):
             line = lines[idx]
+            stripped = line.strip()
 
-            # 1. Extract inline citations from every line (prose, bullets, or tables).
-            for tag in TAG_ID_RE.findall(line):
-                _add_entity(tag.strip())
-            for entity in ENTITY_ID_RE.findall(line):
-                _add_entity(entity.strip())
-
-            # 2. Parse Markdown pipe tables when header + separator lines match.
-            if (
-                "|" in line
-                and idx + 1 < len(lines)
-                and _is_table_separator(lines[idx + 1])
-            ):
-                headers = [_normalize_key(h) for h in _split_table_row(line)]
-                table_start = idx
-                row_idx = idx + 2
-                items: list[dict[str, Any]] = []
-                while row_idx < len(lines) and "|" in lines[row_idx] and lines[row_idx].strip().startswith("|"):
-                    for tag in TAG_ID_RE.findall(lines[row_idx]):
-                        _add_entity(tag.strip())
-                    for entity in ENTITY_ID_RE.findall(lines[row_idx]):
-                        _add_entity(entity.strip())
-
-                    cells = _split_table_row(lines[row_idx])
-                    if len(cells) == len(headers):
-                        row_dict = {h: _parse_scalar(c) for h, c in zip(headers, cells, strict=True)}
-                        item_pos = len(items)
-                        items.append(row_dict)
-                        source_spans[f"items[{item_pos}]"] = (row_idx, row_idx)
-                    row_idx += 1
-
-                if items:
-                    existing = claims.get("items", [])
-                    claims["items"] = [*existing, *items]
-                    source_spans["items"] = (table_start, row_idx - 1)
-                idx = row_idx
+            # Markdown table block: header -> separator -> data rows.
+            if self._TABLE_ROW.match(stripped):
+                table_start = idx + 1  # 1-based line number of header
+                rows = self._consume_table(lines, idx)
+                if rows:
+                    claims["items"] = rows
+                    spans["$.items"] = (table_start, idx + len(rows))
+                idx += len(rows)
                 continue
 
-            # 3. Parse Key-Value metric lines (clean trailing inline citation tags first).
-            clean_line = TAG_ID_RE.sub("", line)
-            kv_match = KV_LINE_RE.match(clean_line)
-            if kv_match:
-                raw_key, raw_val = kv_match.groups()
-                key = _normalize_key(raw_key)
-                # Preserve original normalized key too if an alias mapped to reported_variance_pct
-                parsed_val = _parse_scalar(raw_val)
-                if key:
-                    claims[key] = parsed_val
-                    source_spans[key] = (idx, idx)
-
+            # Key/Value metric line: "- Subtotal: $420.50"
+            kv = self._KV_LINE.match(stripped)
+            if kv:
+                raw_label, raw_value = kv.group(1), kv.group(2)
+                label = self._normalize_label(raw_label)
+                if label:
+                    parsed = self._parse_value(raw_value)
+                    # Percent-looking variance values get their own key.
+                    if label == "reported_variance_pct" and isinstance(
+                        parsed, (int, float, Decimal, str)
+                    ):
+                        claims[label] = self._to_decimal(parsed)
+                    else:
+                        claims[label] = parsed
+                    spans[f"$.{label}"] = (idx + 1, idx + 1)
             idx += 1
 
-        if cited_entities:
-            claims["cited_entities"] = cited_entities
+    def _consume_table(
+        self, lines: list[str], start_idx: int
+    ) -> list[dict[str, Any]]:
+        """Consume a Markdown table block starting at a header row."""
+        header_line = lines[start_idx]
+        header_cells = [c.strip() for c in self._split_table_cells(header_line)]
+        if not header_cells:
+            return []
 
-        return ExtractedMarkdownClaims(claims=claims, source_spans=source_spans, lines=lines)
+        idx = start_idx + 1
+        # Skip the separator row (|---|---|).
+        if idx < len(lines) and self._SEPARATOR_ROW.match(lines[idx].strip()):
+            idx += 1
+
+        rows: list[dict[str, Any]] = []
+        table_start_line = idx
+        while idx < len(lines) and self._TABLE_ROW.match(lines[idx].strip()):
+            cells = [c.strip() for c in self._split_table_cells(lines[idx])]
+            if len(cells) == len(header_cells):
+                rows.append(dict(zip(header_cells, cells)))
+            idx += 1
+
+        if rows:
+            # Attach line-span provenance on the first row for repair targeting.
+            rows[0]["_source_lines"] = (table_start_line + 1, idx)
+        return rows
+
+    @staticmethod
+    def _split_table_cells(row: str) -> list[str]:
+        inner = row.strip().strip("|")
+        return [c for c in inner.split("|")]
+
+    # ------------------------------------------------------------------ #
+    # Value parsing
+    # ------------------------------------------------------------------ #
+
+    def _normalize_label(self, raw_label: str) -> str | None:
+        cleaned = raw_label.strip("*_` ").strip().lower()
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        return self._LABEL_MAP.get(cleaned)
+
+    def _parse_value(self, raw: str) -> Any:
+        """Convert a raw Markdown cell value to Decimal when unambiguous."""
+        value = raw.strip("*_` ").strip()
+        value = self._CURRENCY_SYMBOLS.sub("", value)
+        value = self._ISO_CURRENCY.sub("", value).strip()
+
+        # Percent -> keep the number part; caller maps to reported_variance_pct.
+        pct = self._PERCENT.search(value)
+        if pct:
+            try:
+                return Decimal(pct.group(1))
+            except (InvalidOperation, ValueError):
+                return value
+
+        # Strip commas in thousands separators: $1,240.50 -> 1240.50
+        candidate = self._COMMAS.sub("", value)
+        try:
+            return Decimal(candidate)
+        except (InvalidOperation, ValueError):
+            return value
+
+    @staticmethod
+    def _to_decimal(value: Any) -> Any:
+        if isinstance(value, Decimal):
+            return value
+        try:
+            return Decimal(str(value))
+        except (InvalidOperation, ValueError, TypeError):
+            return value
+
+    # ------------------------------------------------------------------ #
+    # Citations
+    # ------------------------------------------------------------------ #
+
+    def _extract_citations(self, text: str) -> list[str]:
+        found: list[str] = []
+        seen: set[str] = set()
+
+        for pattern in (self._BRACKET_CITATION, self._BACKTICK_CITATION):
+            for match in pattern.finditer(text):
+                entity = match.group(1).strip()
+                if entity and entity not in seen:
+                    seen.add(entity)
+                    found.append(entity)
+
+        # Standalone entity IDs (e.g. INV-2026-0042) not already captured.
+        for match in self._ENTITY_ID.finditer(text):
+            entity = match.group(0)
+            if entity not in seen:
+                seen.add(entity)
+                found.append(entity)
+
+        return found

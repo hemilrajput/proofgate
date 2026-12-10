@@ -1,24 +1,58 @@
-# ProofGate API runtime image.
-FROM python:3.11-slim
+# ProofGate Phase 5 — multi-stage slim Python 3.12 production container.
+#
+# Stage 1: builder — installs runtime deps into /install (keeps the final image lean).
+# Stage 2: runtime — slim python:3.12-slim with only the installed packages.
+#
+# Build:   docker build -t proofgate:latest .
+# Run:     docker run -p 8000:8000 -e DATABASE_URL=... -e REDIS_URL=... proofgate:latest
+
+FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    UV_COMPILE_BYTECODE=1
+
+WORKDIR /build
+
+# System build deps for psycopg (libpq); removed in the runtime stage.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gcc libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml ./pyproject.toml
+COPY src ./src
+COPY config ./config
+
+# Install the package + runtime extras into an isolated prefix.
+RUN pip install --no-deps -e . \
+    && pip install --prefix /install \
+        fastapi uvicorn[standard] redis psycopg[binary] httpx pyyaml
+
+# ---------------------------------------------------------------- #
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/install/bin:${PATH}" \
+    PYTHONPATH="/install/lib/python3.12/site-packages"
+
+# Runtime-only system lib (libpq5); no compiler, no dev headers.
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        libpq5 gcc libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY pyproject.toml ./
+COPY --from=builder /install /install
 COPY src ./src
 COPY config ./config
 COPY migrations ./migrations
 
-RUN pip install ".[api,ledger]"
-
 EXPOSE 8000
+
+# Non-root runtime user.
+RUN useradd --create-home --shell /bin/bash proofgate && chown -R proofgate:proofgate /app
+USER proofgate
 
 CMD ["uvicorn", "proofgate.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
