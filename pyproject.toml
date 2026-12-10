@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["ai-reliability", "guardrails", "deterministic-verification", "ast", "audit", "llm"]
 dependencies = [
-  "pydantic>=2.10,<3.0",
+  "pydantic>=2.14.4,<3.0",
   "pyyaml>=6.0.4,<7.0",
 ]
 
@@ -23,21 +23,21 @@ proofgate = "proofgate.cli:main"
 
 [project.optional-dependencies]
 api = [
-  "fastapi>=0.115,<1.0",
+  "fastapi>=0.165.2,<1.0",
   "uvicorn[standard]>=0.56.0,<1.0",
 ]
 ledger = [
-  "redis>=5.2,<6.0",
-  "psycopg[binary]>=3.2,<4.0",
+  "redis>=8.2.0,<9.0",
+  "psycopg[binary]>=3.3.9,<4.0",
 ]
 repair = [
   "langgraph>=1.2.25,<2.0",
-  "httpx>=0.28,<1.0",
+  "httpx>=0.29.0,<1.0",
 ]
 dev = [
   "pytest>=9.2.0,<10.0",
-  "pytest-asyncio>=1.0,<2.0",
-  "ruff>=0.8,<1.0",
+  "pytest-asyncio>=1.5.0,<2.0",
+  "ruff>=0.17.6,<1.0",
 ]
 
 [tool.setuptools.packages.find]
