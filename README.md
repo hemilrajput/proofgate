@@ -38,6 +38,7 @@ proofgate/
 ├── benchmarks/                           # 120-case synthetic dataset, eval runner & results
 ├── config/
 │   └── default_policies.yaml             # Declarative verification invariants & tolerances
+├── docs/                                 # Architecture, specs, ledger DDL, security & phase playbooks
 ├── examples/                             # Runnable 10-second catch-and-heal demo
 ├── migrations/                           # PostgreSQL audit ledger DDL
 ├── packages/ts-sdk/                      # @proofgate/sdk typed TypeScript client
@@ -211,6 +212,20 @@ python examples/catch_and_heal_demo.py
 ```
 
 Runs out-of-the-box with zero API keys (`FakeRepairProvider`), injects a `+$50.00` total error and a phantom `SKU-999` citation into a 15-item invoice, prints the `RuleViolation` diff table, surgically repairs only the two broken nodes, and emits the final SHA-256 `receipt_signature`. Completes in < 2s.
+
+---
+
+## Documentation
+
+- [Problem & Vision](docs/01_PROBLEM_AND_VISION.md) — Why deterministic verification beats prompt wrappers.
+- [System Architecture](docs/02_ARCHITECTURE.md) — End-to-end 4-engine design, concurrency safety, and repair loop.
+- [Technical Specification](docs/03_SPECIFICATION.md) — Claim schemas, Safe AST DSL, error codes, and REST API contracts.
+- [Build Roadmap](docs/04_ROADMAP.md) — Milestone plan from core engine through CI & release.
+- [Data Model & Ledger](docs/05_DATA_MODEL_AND_LEDGER.md) — PostgreSQL DDL, Redis `NX PX` + Lua mutex, and SHA-256 receipts.
+- [Security & Boundaries](docs/06_SECURITY_AND_BOUNDARIES.md) — Zero-`eval()` AST sandbox, PII redaction, and clean-room IP boundaries.
+- [Benchmarks & Demo](docs/07_BENCHMARKS_AND_DEMO.md) — 120-case synthetic dataset methodology and launch evaluation.
+- [Coding Standards](docs/CODING_STANDARDS.md) — Typing, docstrings, error handling, security, and testing rules.
+- [Phase Playbooks](docs/phases/README.md) — Milestone-by-milestone engineering blueprints.
 
 ---
 
