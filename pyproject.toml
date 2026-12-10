@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69.0", "wheel"]
+requires = ["setuptools>=84.2.1", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -15,7 +15,7 @@ authors = [
 keywords = ["ai-reliability", "guardrails", "deterministic-verification", "ast", "audit", "llm"]
 dependencies = [
   "pydantic>=2.10,<3.0",
-  "pyyaml>=6.0,<7.0",
+  "pyyaml>=6.0.4,<7.0",
 ]
 
 [project.scripts]
@@ -24,19 +24,19 @@ proofgate = "proofgate.cli:main"
 [project.optional-dependencies]
 api = [
   "fastapi>=0.115,<1.0",
-  "uvicorn[standard]>=0.32,<1.0",
+  "uvicorn[standard]>=0.56.0,<1.0",
 ]
 ledger = [
   "redis>=5.2,<6.0",
   "psycopg[binary]>=3.2,<4.0",
 ]
 repair = [
-  "langgraph>=0.2,<1.0",
+  "langgraph>=1.2.25,<2.0",
   "httpx>=0.28,<1.0",
 ]
 dev = [
-  "pytest>=8.3,<9.0",
-  "pytest-asyncio>=0.24,<1.0",
+  "pytest>=9.2.0,<10.0",
+  "pytest-asyncio>=1.0,<2.0",
   "ruff>=0.8,<1.0",
 ]
 
@@ -47,6 +47,7 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = ["integration: Docker-backed integration tests"]
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

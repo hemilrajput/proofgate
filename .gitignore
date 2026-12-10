@@ -6,6 +6,7 @@ __pycache__/
 .eggs/
 build/
 dist/
+dist-test/
 .venv/
 venv/
 .pytest_cache/
