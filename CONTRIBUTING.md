@@ -1,36 +1,42 @@
 # Contributing to ProofGate
 
-Welcome! ProofGate is an OSS deterministic AI verification engine. All
-contributors (human and AI agents) follow the same conventions.
+Thank you for contributing to ProofGate.
 
-## Ground rules
+## Ground Rules
 
-- **Clean-room OSS boundary:** All code, configs, and test fixtures must remain
-  100% generic/synthetic. Never introduce proprietary employer prompts, schemas,
-  or business rules.
-- **No secrets:** Never commit `.env`, API keys, PII, or credentials. Use
-  `.env.example` for sample values; `.env` is gitignored.
-- **Parameterized SQL only** in `src/proofgate/ledger/`. No `eval()`/`exec()`
-  anywhere; policy expressions go through `SafeASTEvaluator`.
+- **Generic synthetic fixtures only:** All examples, policies, benchmarks, and tests must use generic synthetic scenarios. Never submit proprietary schemas, internal prompts, or confidential data.
+- **No secrets or credentials:** Never commit `.env`, API keys, tokens, or PII. Use `.env.example` for template settings.
+- **Security invariants:**
+  - Keep policy evaluation strictly inside `SafeASTEvaluator` (`ast.NodeVisitor` allowlist — never introduce `eval()` or `exec()`).
+  - Use parameterized SQL queries only in `src/proofgate/ledger/`.
+  - Keep core verification math using `decimal.Decimal` and fail closed on missing required claims.
 
-## How to contribute
+## Local Development
 
-1. Read [`AGENTS.md`](AGENTS.md), [`docs/CODING_STANDARDS.md`](docs/CODING_STANDARDS.md),
-   and [`docs/04_ROADMAP.md`](docs/04_ROADMAP.md).
-2. Identify the next incomplete phase under [`docs/phases/`](docs/phases/), read
-   its `PHASE_*.md` playbook, and implement the deliverables.
-3. Add unit tests in [`tests/unit/`](tests/unit/) covering happy path, edge
-   cases, and security/fail-closed behavior.
-4. Run `python -m pytest tests/unit -v` — all tests must pass with zero skips.
-5. Update [`docs/04_ROADMAP.md`](docs/04_ROADMAP.md) when you complete a milestone.
-6. Commit with conventional-imperative subjects (`<= 50` chars), e.g.
-   `feat(ledger): add redis atomic mutex lock`.
+```bash
+python -m venv .venv
+.venv\Scripts\activate  # On Unix/macOS: source .venv/bin/activate
 
-## Git identity (personal repo)
+pip install -e ".[dev,api,ledger,repair]"
+python -m pytest tests/unit -v
+python benchmarks/run_eval.py --verify-thresholds
+```
 
-- `user.name = "Hemil Rajput"`, `user.email = "hemilrajput.2004@gmail.com"`
-- Set locally: `git config --local user.name "Hemil Rajput"` and
-  `git config --local user.email "hemilrajput.2004@gmail.com"`
+### TypeScript SDK
+
+```bash
+cd packages/ts-sdk
+npm ci
+npm run typecheck
+npm test
+```
+
+## Pull Request Checklist
+
+1. Add or update unit tests in `tests/unit/` covering happy path, edge cases, and fail-closed/security behavior.
+2. Run `python -m pytest tests/unit -v` and confirm all tests pass with zero skipped assertions.
+3. Run `ruff check src tests benchmarks` when `ruff` is installed.
+4. Use concise conventional-imperative commit subjects (e.g., `feat(ledger): add redis atomic mutex lock`).
 
 ## License
 

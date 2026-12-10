@@ -35,10 +35,16 @@ flowchart LR
 
 ```text
 proofgate/
+├── benchmarks/                           # 120-case synthetic dataset, eval runner & results
 ├── config/
 │   └── default_policies.yaml             # Declarative verification invariants & tolerances
-├── src/proofgate/                        # Core Python package (FactGraph, AST Verifier, Engine)
-├── tests/                                # Deterministic unit and security tests
+├── examples/                             # Runnable 10-second catch-and-heal demo
+├── migrations/                           # PostgreSQL audit ledger DDL
+├── packages/ts-sdk/                      # @proofgate/sdk typed TypeScript client
+├── src/proofgate/                        # Core engine, extractor, ledger, repair, CLI & API
+├── tests/                                # Unit, security, and Docker integration tests
+├── docker-compose.yml                    # Local Postgres 16 + Redis 7 + API dev stack
+├── Dockerfile                            # Slim production API image
 ├── pyproject.toml                        # Package metadata and dependencies
 └── LICENSE                               # MIT License
 ```
@@ -52,14 +58,14 @@ proofgate/
 python -m venv .venv
 .venv\Scripts\activate
 
-# Install editable package with dev tools
-pip install -e ".[dev]"
+# Install package with dev and service extras
+pip install -e ".[dev,api,ledger,repair]"
 
-# Run verification test suite
-python -m pytest -v
+# Run unit verification test suite
+python -m pytest tests/unit -v
 ```
 
-### Phase 1 Quickstart — `verify()` from Python
+### Python Quickstart (`verify()`)
 
 ```python
 from pathlib import Path
@@ -71,7 +77,7 @@ from proofgate import (
     verify,
 )
 
-policy = load_policy(Path(__file__).resolve().parents[1] / "config" / "default_policies.yaml")
+policy = load_policy(Path("config/default_policies.yaml"))
 
 req = VerifyRequest(
     request_id="req_quickstart_1",
@@ -132,7 +138,7 @@ Eval runner: [`benchmarks/run_eval.py`](benchmarks/run_eval.py)
 
 ### Python library (`verify()`)
 
-See the Phase 1 quickstart above.
+See the Python quickstart above.
 
 ### HTTP API (`POST /v1/verify`)
 
@@ -146,8 +152,22 @@ curl -X POST http://localhost:8000/v1/verify \
   -d '{
     "request_id": "req_http_1",
     "policy_id": "default_policies",
-    "source_data": {"invoice_id": "INV-1", "line_items": [{"sku": "SKU-1", "amount": "100.00"}]},
-    "ai_output": {"format": "json", "payload": {"subtotal": 100.00}}
+    "source_data": {
+      "invoice_id": "INV-1",
+      "line_items": [{"sku": "SKU-1", "amount": "100.00"}],
+      "discount_amount": "0.00"
+    },
+    "ai_output": {
+      "format": "json",
+      "payload": {
+        "cited_invoice_id": "INV-1",
+        "cited_skus": ["SKU-1"],
+        "subtotal": 100.00,
+        "tax_amount": 10.00,
+        "discount_amount": 0.00,
+        "grand_total": 110.00
+      }
+    }
   }'
 ```
 
@@ -156,12 +176,26 @@ curl -X POST http://localhost:8000/v1/verify \
 ```ts
 import { ProofGateClient } from "@proofgate/sdk";
 
-const client = new ProofGateClient("http://localhost:8000");
+const client = new ProofGateClient({ baseUrl: "http://localhost:8000" });
 const receipt = await client.verify({
   request_id: "req_ts_1",
   policy_id: "default_policies",
-  source_data: { invoice_id: "INV-1", line_items: [{ sku: "SKU-1", amount: "100.00" }] },
-  ai_output: { format: "json", payload: { subtotal: 100.00 } },
+  source_data: {
+    invoice_id: "INV-1",
+    line_items: [{ sku: "SKU-1", amount: "100.00" }],
+    discount_amount: "0.00",
+  },
+  ai_output: {
+    format: "json",
+    payload: {
+      cited_invoice_id: "INV-1",
+      cited_skus: ["SKU-1"],
+      subtotal: 100.00,
+      tax_amount: 10.00,
+      discount_amount: 0.00,
+      grand_total: 110.00,
+    },
+  },
 });
 console.log(receipt.status); // "PASS"
 ```

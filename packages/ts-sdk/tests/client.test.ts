@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ProofGateClient, ProofGateError } from "../dist/index.js";
 
-function jsonResponse(status, body, headers = {}) {
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json", ...headers },
@@ -42,7 +42,7 @@ test("verify() returns parsed VerifyResponse on 200 OK", async () => {
 
 test("verify() retries 409 PG_LOCK_CONTENTION using Retry-After and succeeds", async () => {
   let calls = 0;
-  const sleptMs = [];
+  const sleptMs: number[] = [];
   const client = new ProofGateClient({
     baseUrl: "http://localhost:8000/",
     maxLockRetries: 2,

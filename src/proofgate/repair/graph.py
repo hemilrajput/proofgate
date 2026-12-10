@@ -1,10 +1,7 @@
 """Bounded LangGraph-style surgical repair state machine.
 
-Implements the verify -> extract -> budget-guard -> patch -> re-verify loop
-from docs/02_ARCHITECTURE.md. The graph runs offline without the LangGraph
-package (each node is a plain method); it maps 1:1 to LangGraph nodes so it
-can be wrapped in a real ``StateGraph`` later. VerifierEngine remains the
-sole authority — the LLM never self-certifies.
+Implements the verify -> extract -> budget-guard -> patch -> re-verify loop.
+The graph runs offline without the LangGraph package (each node is a plain method); it maps 1:1 to LangGraph nodes so it can be wrapped in a real ``StateGraph`` later. VerifierEngine remains the sole authority — the LLM never self-certifies.
 """
 
 from __future__ import annotations

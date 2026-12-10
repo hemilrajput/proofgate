@@ -2,40 +2,28 @@
 
 ## [v0.1.0] — 2026-12-10
 
-### Phase 0 — Foundation & Specs
-- Repo scaffolding (`src/`, `tests/`, `docs/`, `config/`)
-- `pyproject.toml` and baseline verification policy (`config/default_policies.yaml`)
-- Full architecture, specification, ledger DDL, security, and benchmark docs
+### Core Verification Engine
+- Domain contracts (`models.py`, `errors.py`): Pydantic v2 `VerifyRequest`, `VerifyResponse`, `RuleViolation`, and standardized error codes.
+- Ground-Truth Fact Graph (`graph/builder.py`): canonical JSON SHA-256 hashing, `Decimal` normalization, and recursive entity ID indexing.
+- Safe AST evaluator (`verifier/ast_eval.py`): `ast.NodeVisitor` allowlist, zero `eval()`/`exec()`, AST depth/length caps, and dunder blocking.
+- Policy loader & verifier (`verifier/policy.py`, `verifier/engine.py`): `AST_EXPR`, `GROUNDING_REF`, and `VARIANCE_CHECK` evaluation.
 
-### Phase 1 — Pure Python Core Verification Engine
-- Domain models (`models.py`, `errors.py`): Pydantic v2 `VerifyRequest`/`VerifyResponse`/`RuleViolation` and standardized errors
-- Fact Graph builder (`graph/builder.py`): canonical JSON normalization, `Decimal` aggregation, entity indexing, `source_hash` (SHA-256)
-- Safe AST evaluator (`verifier/ast_eval.py`): `ast.NodeVisitor` allowlist, zero `eval()`, depth/length limits, dunder blocking
-- Policy loader + engine (`verifier/policy.py`, `verifier/engine.py`): `AST_EXPR`, `GROUNDING_REF`, `VARIANCE_CHECK` checks
-- 25 deterministic unit/security tests
+### FastAPI Service, Redis Locks & PostgreSQL Audit Ledger
+- Distributed coordination (`ledger/redis_lock.py`): atomic `SET NX PX` mutex, Lua compare-and-delete release, and JSON receipt caching.
+- Audit trail (`ledger/postgres.py`, `migrations/001_init_ledger.sql`): parameterized `psycopg` queries, transactional `audit_runs` + `claim_violations`, and PII field redaction.
+- API service (`api/app.py`): `POST /v1/verify`, `GET /v1/receipts/{key}`, `POST /v1/policies/validate`, `GET /health` with 2 MB payload limits and `policy_id` path-traversal protection.
+- Containerized dev stack (`Dockerfile`, `docker-compose.yml`, `.env.example`) and integration concurrency tests.
 
-### Phase 2 — FastAPI Service, Redis Locks & PostgreSQL Ledger
-- `ledger/redis_lock.py`: atomic `SET NX PX` mutex, Lua compare-and-delete release, JSON result cache
-- `ledger/postgres.py`: parameterized `$n` SQL, transactional `audit_runs` + `claim_violations`, PII redaction
-- `api/app.py`: FastAPI `POST /v1/verify`, `GET /v1/receipts/{key}`, `POST /v1/policies/validate`, `GET /health`; 2 MB payload cap, `policy_id` path-traversal guard, write-before-deliver, lock contention `409`
-- `migrations/001_init_ledger.sql`: `audit_runs` + `claim_violations` DDL
-- `docker-compose.yml` + `Dockerfile` + `.env.example`
-- 19 offline unit tests (fakes, zero Redis/Postgres)
+### Markdown Claim Extraction & Model-Agnostic Surgical Repair
+- Markdown extractor (`extractor/markdown.py`): deterministic key-value, pipe table, variance percentage, and `[ID:...]` citation parsing with line-span provenance.
+- Provider-agnostic repair adapters (`repair/provider.py`): `LLMProvider` protocol with `OpenAICompatibleProvider` (OpenAI/Ollama/vLLM), `AnthropicProvider`, `GeminiProvider`, and `FakeRepairProvider`.
+- Bounded repair loop (`repair/graph.py`): `verify -> extract_failed -> budget_guard -> surgical_patch -> re-verify`, `FAIL_CLOSED` on exhausted retries, and token-savings telemetry.
 
-### Phase 3 — Markdown Extractor & Model-Agnostic Surgical Repair
-- `extractor/markdown.py`: deterministic KV, table, citation, and percent extraction + line-span provenance
-- `repair/provider.py`: `LLMProvider` Protocol + `OpenAICompatibleProvider`/`AnthropicProvider`/`GeminiProvider`/`FakeRepairProvider` (lazy imports)
-- `repair/graph.py`: bounded `verify -> extract -> budget-guard -> patch -> re-verify` state machine, `FAIL_CLOSED` on exhausted attempts, token telemetry
-- Markdown extraction wired into `VerifierEngine` (`format="markdown"`)
+### CLI, TypeScript SDK & Synthetic Benchmarks
+- Terminal CLI (`cli.py`): `proofgate verify`, `validate-policy`, and `inspect-receipt` with CI-friendly exit codes (`0` pass/repaired, `2` fail).
+- TypeScript SDK (`packages/ts-sdk/`): `@proofgate/sdk` (`ProofGateClient`) with `409 PG_LOCK_CONTENTION` backoff retries and zero runtime dependencies.
+- Synthetic evaluation suite (`benchmarks/`): 120-case deterministic dataset (`seed=2026`), `100.00%` scoped recall, `0.00%` clean baseline false positives, `P95 = 1.177 ms`.
 
-### Phase 4 — CLI, TypeScript SDK & Benchmarks
-- `cli.py`: `proofgate verify`, `validate-policy`, `inspect-receipt` (exit 0 on PASS/REPAIRED, 2 on FAIL)
-- `packages/ts-sdk/`: `@proofgate/sdk` typed client with `fetch`, `Retry-After` jitter, vitest-style tests
-- `benchmarks/`: 120-case deterministic synthetic dataset (`seed=2026`), `run_eval.py`, `RESULTS.md` (100% recall, 0% FP, P95 1.177 ms)
-
-### Phase 5 — CI/CD, Demo & Launch Polish
-- `.github/workflows/ci.yml`: Python 3.11/3.12/3.13 matrix (ruff + pytest + benchmarks), TS SDK (Node 20/22), Docker integration (Postgres 16 + Redis 7)
-- `examples/catch_and_heal_demo.py`: 10-second catch & heal demo (zero API keys)
-- Multi-stage slim Python 3.12 production `Dockerfile`
-- `CONTRIBUTING.md`, `CHANGELOG.md`
-- `README.md` quickstarts + verified benchmark table
+### CI/CD & Launch Tooling
+- GitHub Actions workflow (`.github/workflows/ci.yml`) covering Python `3.11`–`3.13`, Node `20`/`22` TS SDK, and Postgres/Redis integration tests.
+- Runnable 10-second offline demo (`examples/catch_and_heal_demo.py`).

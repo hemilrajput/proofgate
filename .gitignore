@@ -17,6 +17,8 @@ htmlcov/
 # Node / TypeScript SDK (Phase 4)
 node_modules/
 ts-sdk/dist/
+ts-sdk/tests/*.js
+ts-sdk/tests/*.d.ts
 
 # Environment & Secrets
 .env
