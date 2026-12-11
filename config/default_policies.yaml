@@ -58,3 +58,9 @@ invariants:
     description: "Reported discount must equal the source discount amount."
     expr: "within(claim.discount_amount, source.discount_amount, 0.01)"
     severity: "BLOCKING"
+
+  - id: "INV-008"
+    name: "line_items_match_source"
+    description: "Every claimed line item (by SKU) must match its source amount within tolerance."
+    check_type: "LINE_ITEM_MATCH"
+    severity: "BLOCKING"

@@ -111,6 +111,7 @@ flowchart LR
 
 ### Correctness hardening (validated post-launch)
 - [x] Added `INV-006` / `INV-007` invariants (tax vs `subtotal * tax_rate`, discount vs source) so invented tax/discount values fail.
+- [x] Added `INV-008` (`line_items_match_source`, `LINE_ITEM_MATCH` check type) so wrong per-line amounts in JSON/Markdown tables fail.
 - [x] Non-numeric claim amounts (`"$100"`, `NaN`) return `FAIL` instead of raising.
 - [x] API `repair_provider` initialized (no more `503`); repair patch keys normalized; `repaired_output` added to `VerifyResponse`.
 - [x] Ed25519 receipt signing wired into the API (`ed25519_signature`).

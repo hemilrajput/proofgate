@@ -76,6 +76,26 @@ def _infer_claim_path(expr: str) -> str:
     return "$"
 
 
+def _find_dict_key(row: dict[str, Any], candidates: tuple[str, ...]) -> str | None:
+    """Find the best-matching dict key for any candidate substring.
+
+    Prefers an exact case-insensitive key match, then falls back to the first
+    key whose lowercase name contains any candidate substring.
+    """
+    lowered_keys = {k.lower(): k for k in row}
+    # 1. Exact case-insensitive match first.
+    for candidate in candidates:
+        if candidate in lowered_keys:
+            return lowered_keys[candidate]
+    # 2. Substring match fallback.
+    for key in row:
+        lowered = key.lower()
+        for candidate in candidates:
+            if candidate in lowered:
+                return key
+    return None
+
+
 class VerifierEngine:
     """Stateless, zero-LLM deterministic AI output verifier."""
 
@@ -93,6 +113,7 @@ class VerifierEngine:
             "claim": claims,
             "source": fact_graph.normalized_source,
             "line_items": fact_graph.line_items,
+            "claim_items": claims.get("items", []),
             "meta": {"request_id": request.request_id, "policy_id": request.policy_id},
         }
 
@@ -277,6 +298,79 @@ class VerifierEngine:
                     )
                 ], True
             return [], True
+
+        if rule.check_type == CheckType.LINE_ITEM_MATCH:
+            claim_items = context.get("claim_items") or []
+            source_items = fact_graph.line_items
+            tol = Decimal(
+                str(rule.tolerance if rule.tolerance is not None else policy.numeric_tolerances.currency_abs_tolerance)
+            )
+
+            violations: list[RuleViolation] = []
+            matched_source_skus: set[str] = set()
+
+            for idx, claim_item in enumerate(claim_items):
+                if not isinstance(claim_item, dict):
+                    continue
+                sku_key = _find_dict_key(claim_item, ("sku",))
+                amount_key = _find_dict_key(claim_item, ("amount", "line_total", "total", "price"))
+                if not sku_key or not amount_key:
+                    continue
+                claim_sku = str(claim_item[sku_key]).strip()
+                claim_amount = to_decimal(claim_item[amount_key])
+                if not isinstance(claim_amount, Decimal):
+                    continue
+
+                # Find matching source item by SKU (case-insensitive).
+                source_item = None
+                for item in source_items:
+                    if not isinstance(item, dict):
+                        continue
+                    item_sku_key = _find_dict_key(item, ("sku",))
+                    if item_sku_key and str(item[item_sku_key]).strip().lower() == claim_sku.lower():
+                        source_item = item
+                        break
+
+                if source_item is None:
+                    violations.append(
+                        RuleViolation(
+                            invariant_id=rule.id,
+                            severity=rule.severity,
+                            error_code=ErrorCode.PHANTOM_CITATION,
+                            claim_path=f"$.items[{idx}].{sku_key}",
+                            claimed_value=claim_sku,
+                            message=f"Phantom line item '{claim_sku}' not found in ground-truth source",
+                        )
+                    )
+                    continue
+
+                matched_source_skus.add(claim_sku.lower())
+
+                source_amount_key = _find_dict_key(source_item, ("amount", "line_total", "total", "price"))
+                if not source_amount_key:
+                    continue
+                source_amount = to_decimal(source_item[source_amount_key])
+                if not isinstance(source_amount, Decimal):
+                    continue
+
+                if abs(claim_amount - source_amount) > tol:
+                    violations.append(
+                        RuleViolation(
+                            invariant_id=rule.id,
+                            severity=rule.severity,
+                            error_code=ErrorCode.INVARIANT_MISMATCH,
+                            claim_path=f"$.items[{idx}].{amount_key}",
+                            claimed_value=format(claim_amount, "f"),
+                            expected_value=format(source_amount, "f"),
+                            delta=format(abs(claim_amount - source_amount), "f"),
+                            message=(
+                                f"Line item '{claim_sku}' amount {claim_amount} "
+                                f"does not match source amount {source_amount}"
+                            ),
+                        )
+                    )
+
+            return violations, True
 
         return [], False
 

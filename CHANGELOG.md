@@ -5,6 +5,7 @@
 ### Verification policy (`config/default_policies.yaml`)
 - Added `INV-006` (`tax_matches_source_rate`): reported tax must equal `subtotal * tax_rate`.
 - Added `INV-007` (`discount_matches_source`): reported discount must equal `source.discount_amount`.
+- Added `INV-008` (`line_items_match_source`): every claimed line item (by SKU) must match its source amount within tolerance. Catches wrong per-line amounts in JSON and Markdown table outputs.
 - Fake tax/discount values that were previously self-consistent now correctly fail.
 
 ### Engine (`verifier/ast_eval.py`)

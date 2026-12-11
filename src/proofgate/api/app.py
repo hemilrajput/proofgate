@@ -37,8 +37,8 @@ from proofgate import (
     verify,
 )
 from proofgate.api.settings import Settings
-from proofgate.errors import VerificationEvaluationError
 from proofgate.crypto import sign_receipt_ed25519
+from proofgate.errors import VerificationEvaluationError
 from proofgate.graph.builder import canonical_json, sha256_hex
 from proofgate.ledger.postgres import PostgresLedger, PsycopgConnectionAdapter, normalize_pg_dsn
 from proofgate.ledger.redis_lock import RedisCoordinator
@@ -137,7 +137,7 @@ async def lifespan(_app: FastAPI):
     await postgres_ledger.ensure_schema()
 
     repair_provider = _build_repair_provider()
-    signing_private_key_pem = _load_signing_key()  # type: ignore[assignment]
+    signing_private_key_pem = _load_signing_key()  # type: ignore[assignment]  # noqa: F841
 
     try:
         yield

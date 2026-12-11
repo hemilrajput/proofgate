@@ -59,7 +59,7 @@ def test_clean_audit_passes_with_deterministic_receipt() -> None:
     assert resp1.status == VerificationStatus.PASS
     assert resp1.summary.blocking_failures == 0
     assert resp1.summary.warnings == 0
-    assert resp1.summary.total_rules_checked == 6
+    assert resp1.summary.total_rules_checked == 7
     assert resp1.violations == []
     assert resp1.idempotency_key == resp2.idempotency_key
 
@@ -169,6 +169,84 @@ def test_missing_claim_field_fails_closed() -> None:
 
     assert resp.status == VerificationStatus.FAIL
     assert any(v.error_code == ErrorCode.MISSING_CLAIM_FIELD for v in resp.violations)
+
+
+def test_line_items_match_source_passes() -> None:
+    """Claim line items matching source amounts pass INV-008."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+        "items": [
+            {"sku": "SKU-101", "amount": 300.00},
+            {"sku": "SKU-205", "amount": 120.50},
+        ],
+    }
+    req = VerifyRequest(
+        request_id="req_line_match_ok",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.PASS
+    assert not any(v.invariant_id == "INV-008" for v in resp.violations)
+
+
+def test_wrong_line_item_amount_fails_inv008() -> None:
+    """A claim line item with wrong amount fails INV-008."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+        "items": [
+            {"sku": "SKU-101", "amount": 999.00},  # should be 300.00
+            {"sku": "SKU-205", "amount": 120.50},
+        ],
+    }
+    req = VerifyRequest(
+        request_id="req_line_match_bad",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-008" for v in resp.violations)
+
+
+def test_phantom_line_item_fails_inv008() -> None:
+    """A claim line item with SKU not in source fails INV-008."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+        "items": [
+            {"sku": "SKU-101", "amount": 300.00},
+            {"sku": "SKU-999", "amount": 50.00},  # phantom SKU
+        ],
+    }
+    req = VerifyRequest(
+        request_id="req_line_phantom",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-008" for v in resp.violations)
 
 
 def test_malicious_policy_fails_fast_at_load_time() -> None:
