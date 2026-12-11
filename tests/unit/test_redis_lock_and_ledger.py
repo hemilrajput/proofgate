@@ -199,15 +199,16 @@ def _make_pass_response(*, idempotency_key: str = "key_" + uuid.uuid4().hex) -> 
     )
 
 
-def _make_request(body: bytes) -> Any:
+def _make_request(body: bytes, headers: dict[str, str] | None = None) -> Any:
     class _FakeRequest:
-        def __init__(self, b: bytes) -> None:
+        def __init__(self, b: bytes, hdrs: dict[str, str] | None) -> None:
             self._body = b
+            self.headers = hdrs or {}
 
         async def body(self) -> bytes:
             return self._body
 
-    return _FakeRequest(body)
+    return _FakeRequest(body, headers)
 
 
 def _make_verify_request_body(*, policy_id: str = "default_policies") -> bytes:
@@ -435,6 +436,36 @@ async def test_payload_too_large_returns_413():
         with pytest.raises(app_module.HTTPException) as exc:
             await app_module.verify_endpoint(_make_request(oversized))
         assert exc.value.status_code == 413
+    finally:
+        _restore_app_module()
+
+
+@pytest.mark.asyncio
+async def test_oversized_content_length_rejected_before_body_read():
+    """A declared Content-Length over the limit returns 413 without reading the body."""
+    _setup_app_context(max_payload_bytes=10)
+
+    class _NeverReadRequest:
+        headers = {"content-length": "999999999"}
+
+        async def body(self) -> bytes:
+            raise AssertionError("body must not be read when Content-Length exceeds the limit")
+
+    try:
+        with pytest.raises(app_module.HTTPException) as exc:
+            await app_module.verify_endpoint(_NeverReadRequest())
+        assert exc.value.status_code == 413
+    finally:
+        _restore_app_module()
+
+
+@pytest.mark.asyncio
+async def test_invalid_content_length_returns_400():
+    _setup_app_context()
+    try:
+        with pytest.raises(app_module.HTTPException) as exc:
+            await app_module.verify_endpoint(_make_request(b"{}", headers={"content-length": "abc"}))
+        assert exc.value.status_code == 400
     finally:
         _restore_app_module()
 

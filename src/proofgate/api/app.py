@@ -158,7 +158,23 @@ def _require_services() -> None:
 async def verify_endpoint(request: Request) -> JSONResponse:
     _require_services()
 
-    # 1. Max payload size guard (2 MB -> HTTP 413).
+    # 1. Max payload size guard (2 MB -> HTTP 413). Reject on the declared
+    #    Content-Length before reading the body so oversized requests never
+    #    get fully buffered in memory; re-check the actual length afterwards
+    #    since the header can lie.
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared = int(content_length)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Content-Length header"
+            ) from exc
+        if declared > settings.max_payload_bytes:  # type: ignore[union-attr]
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="Request entity too large"
+            )
+
     body = await request.body()
     if len(body) > settings.max_payload_bytes:  # type: ignore[union-attr]
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="Request entity too large")
