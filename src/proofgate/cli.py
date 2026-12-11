@@ -126,18 +126,39 @@ def _cmd_inspect_receipt(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_verify_receipt(args: argparse.Namespace) -> int:
-    from proofgate.crypto import verify_receipt_ed25519
+def _load_receipt(path: str) -> Any:
+    """Load and validate a VerifyResponse receipt file, raising ValueError on bad input."""
+    from pydantic import ValidationError
+
     from proofgate.models import VerifyResponse
 
-    receipt_data = json.loads(Path(args.receipt_path).read_text(encoding="utf-8"))
-    resp = VerifyResponse.model_validate(receipt_data)
+    try:
+        receipt_data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return VerifyResponse.model_validate(receipt_data)
+    except (OSError, json.JSONDecodeError, ValidationError) as exc:
+        raise ValueError(f"Invalid receipt file {path}: {exc}") from exc
+
+
+def _cmd_verify_receipt(args: argparse.Namespace) -> int:
+    from proofgate.crypto import verify_receipt_ed25519
+
+    try:
+        resp = _load_receipt(args.receipt_path)
+        pubkey_pem = Path(args.pubkey).read_bytes()
+    except (ValueError, OSError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
     if not resp.ed25519_signature:
         print("INVALID: receipt has no ed25519_signature", file=sys.stderr)
         return 2
 
-    pubkey_pem = Path(args.pubkey).read_bytes()
-    if verify_receipt_ed25519(resp, resp.ed25519_signature, pubkey_pem):
+    try:
+        valid = verify_receipt_ed25519(resp, resp.ed25519_signature, pubkey_pem)
+    except (TypeError, ValueError) as exc:
+        print(f"ERROR: invalid public key: {exc}", file=sys.stderr)
+        return 1
+    if valid:
         print(f"VALID: idempotency_key={resp.idempotency_key}")
         return 0
     print("INVALID: Ed25519 signature verification failed", file=sys.stderr)
@@ -151,8 +172,14 @@ def _cmd_list_packs(args: argparse.Namespace) -> int:
         return 1
 
     packs = []
+    failed = False
     for path in sorted(packs_dir.glob("*.yaml")):
-        policy = load_policy(path)
+        try:
+            policy = load_policy(path)
+        except (PolicySyntaxError, PolicySecurityError) as exc:
+            print(f"ERROR: invalid pack {path.name}: {exc}", file=sys.stderr)
+            failed = True
+            continue
         packs.append(
             {
                 "file": path.name,
@@ -167,14 +194,15 @@ def _cmd_list_packs(args: argparse.Namespace) -> int:
     else:
         for p in packs:
             print(f"{p['file']}: {p['policy_name']} (v{p['policy_version']}, {p['rules']} rules)")
-    return 0
+    return 1 if failed else 0
 
 
 def _cmd_explain(args: argparse.Namespace) -> int:
-    from proofgate.models import VerifyResponse
-
-    receipt_data = json.loads(Path(args.receipt_path).read_text(encoding="utf-8"))
-    resp = VerifyResponse.model_validate(receipt_data)
+    try:
+        resp = _load_receipt(args.receipt_path)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
 
     print(
         f"Verification {resp.status.value}: "

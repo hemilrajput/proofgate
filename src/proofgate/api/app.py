@@ -343,7 +343,8 @@ async def get_receipt(idempotency_key: str) -> JSONResponse:
 
 @app.post("/v1/policies/validate")
 async def validate_policy(body: dict[str, Any]) -> JSONResponse:
-    _require_services()
+    # Pure validation: no Redis/Postgres needed, so it stays usable when
+    # the backing services are down.
     yaml_text = body.get("yaml_text")
     policy_raw = body.get("policy")
 

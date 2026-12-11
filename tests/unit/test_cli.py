@@ -122,3 +122,22 @@ def test_cli_verify_markdown_and_inspect_receipt_validation(tmp_path: Path, caps
     )
     assert cli.main(["inspect-receipt", key, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["idempotency_key"] == key
+
+
+def test_cli_handles_missing_and_malformed_inputs_without_traceback(tmp_path: Path, capsys) -> None:
+    """CLI commands return exit code 1 with a clean error instead of raising."""
+    assert cli.main(["verify-receipt", str(tmp_path / "missing.json"), "--pubkey", str(tmp_path / "k.pub")]) == 1
+    capsys.readouterr()
+
+    bad_receipt = tmp_path / "bad.json"
+    bad_receipt.write_text("{not valid json", encoding="utf-8")
+    assert cli.main(["explain", str(bad_receipt)]) == 1
+    capsys.readouterr()
+
+    packs = tmp_path / "packs"
+    packs.mkdir()
+    (packs / "evil.yaml").write_text(
+        "policy_name: evil\ninvariants:\n  - id: E1\n    name: rce\n    expr: \"eval('1+1')\"\n",
+        encoding="utf-8",
+    )
+    assert cli.main(["list-packs", "--packs-dir", str(packs)]) == 1
