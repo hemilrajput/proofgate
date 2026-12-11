@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -58,7 +59,16 @@ def to_decimal(value: Any) -> Decimal | Any:
                 return Decimal(stripped)
             except InvalidOperation:
                 return value
+        # Comma-grouped thousands ("1,234.56") are numeric, not text.
+        if stripped and _THOUSANDS_RE.match(stripped):
+            try:
+                return Decimal(stripped.replace(",", ""))
+            except InvalidOperation:
+                return value
     return value
+
+
+_THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 
 
 def _looks_numeric(text: str) -> bool:

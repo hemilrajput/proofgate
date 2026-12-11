@@ -37,7 +37,7 @@ from proofgate import (
     verify,
 )
 from proofgate.api.settings import Settings
-from proofgate.crypto import sign_receipt_ed25519
+from proofgate.crypto import sign_receipt_ed25519, validate_signing_key
 from proofgate.errors import VerificationEvaluationError
 from proofgate.graph.builder import canonical_json, sha256_hex
 from proofgate.ledger.postgres import PostgresLedger, PsycopgConnectionAdapter, normalize_pg_dsn
@@ -140,6 +140,9 @@ async def lifespan(_app: FastAPI):
 
     repair_provider = _build_repair_provider()
     signing_private_key_pem = _load_signing_key()  # type: ignore[assignment]  # noqa: F841
+    if signing_private_key_pem is not None:
+        # Fail fast on a malformed key rather than 500ing every request.
+        validate_signing_key(signing_private_key_pem)
 
     try:
         yield

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+from pydantic import ValidationError
+
 from proofgate.models import VerifyResponse
 
 # Lua compare-and-delete: only the worker that owns the lock may delete it.
@@ -80,12 +82,18 @@ class RedisCoordinator:
         )
 
     async def get_cached_receipt(self, idempotency_key: str) -> VerifyResponse | None:
+        """Return a cached receipt, treating corrupted cache entries as misses."""
         raw = await self._client.get(self._cache_key(idempotency_key))
         if raw is None:
             return None
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
-        return VerifyResponse.model_validate_json(raw)
+        try:
+            return VerifyResponse.model_validate_json(raw)
+        except ValidationError:
+            # A stale/corrupted cache entry must never fail the request:
+            # fall through to the durable Postgres ledger instead.
+            return None
 
     async def set_cached_receipt(
         self,

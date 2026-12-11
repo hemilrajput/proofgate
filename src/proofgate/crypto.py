@@ -56,6 +56,17 @@ def sign_receipt_ed25519(resp: VerifyResponse, private_key_pem: bytes) -> str:
     return base64.b64encode(key.sign(payload)).decode("ascii")
 
 
+def validate_signing_key(private_key_pem: bytes) -> None:
+    """Raise if the PEM is not a usable Ed25519 private key.
+
+    Called at service startup so a malformed key fails fast instead of
+    erroring on every verification request.
+    """
+    key = serialization.load_pem_private_key(private_key_pem, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise TypeError("Expected an Ed25519 private key.")
+
+
 def verify_receipt_ed25519(
     resp: VerifyResponse, signature_b64: str, public_key_pem: bytes
 ) -> bool:

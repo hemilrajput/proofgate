@@ -49,6 +49,18 @@ def test_ed25519_sign_and_verify_roundtrip():
     assert verify_receipt_ed25519(tampered, sig, pub_pem) is False
 
 
+def test_validate_signing_key_rejects_garbage():
+    from proofgate.crypto import validate_signing_key
+
+    validate_signing_key(generate_ed25519_keypair()[0])  # valid key passes
+    try:
+        validate_signing_key(b"not a pem key")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("validate_signing_key should reject a malformed key")
+
+
 def test_cli_verify_receipt_valid_and_tampered(tmp_path: Path):
     priv_pem, pub_pem = generate_ed25519_keypair()
     receipt = _sample_receipt()

@@ -33,3 +33,13 @@ def test_normalizes_decimals_and_extracts_nested_entity_ids() -> None:
     assert graph.line_items[0]["amount"] == Decimal("150.25")
     assert graph.line_items[1]["amount"] == Decimal("49.75")
     assert graph.entity_ids == frozenset({"INV-2026-01", "CUST-88", "SKU-101", "SKU-205"})
+
+
+def test_to_decimal_normalizes_comma_grouped_numbers() -> None:
+    from proofgate.graph.builder import to_decimal
+
+    assert to_decimal("1,234.56") == Decimal("1234.56")
+    assert to_decimal("-1,000") == Decimal("-1000")
+    # Ambiguous/non-numeric strings stay untouched.
+    assert to_decimal("1,2,3") == "1,2,3"
+    assert to_decimal("INV-2026-01") == "INV-2026-01"

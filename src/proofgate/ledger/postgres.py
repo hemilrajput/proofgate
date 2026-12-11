@@ -128,6 +128,16 @@ class PostgresLedger:
     ) -> None:
         """Persist a verification run + violations in a single transaction."""
         run_id = uuid4()
+        # Idempotent replay: if this key is already durable, do nothing. The
+        # INSERT below uses ON CONFLICT DO NOTHING, but the violation rows
+        # reference the fresh run_id -- inserting them against an existing run
+        # would violate the foreign key and abort the transaction.
+        existing = await self._conn.fetchrow(
+            "SELECT id FROM audit_runs WHERE idempotency_key = %s",
+            resp.idempotency_key,
+        )
+        if existing is not None:
+            return
         if resp.status == VerificationStatus.REPAIRED and initial_violations:
             violation_records = [
                 (_redact_violation(v.model_dump(mode="json")), True)

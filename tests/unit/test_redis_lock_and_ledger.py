@@ -304,6 +304,15 @@ async def test_cache_miss_returns_none():
     assert await coord.get_cached_receipt("nonexistent") is None
 
 
+@pytest.mark.asyncio
+async def test_corrupted_cache_entry_is_treated_as_miss():
+    """A corrupted cache value must never fail the request; fall through to Postgres."""
+    client = FakeRedisClient()
+    coord = RedisCoordinator(client)
+    client._store["pg:result:badkey"] = "{not valid json"
+    assert await coord.get_cached_receipt("badkey") is None
+
+
 # ---------------------------------------------------------------------------
 # PostgresLedger
 # ---------------------------------------------------------------------------
@@ -356,6 +365,25 @@ async def test_ledger_roundtrip_preserves_ed25519_signature():
 async def test_ledger_get_missing_returns_none():
     ledger = PostgresLedger(FakePostgresConnection(), migration_sql="CREATE TABLE t (id int);")
     assert await ledger.get_receipt("absent_key") is None
+
+
+@pytest.mark.asyncio
+async def test_ledger_replay_does_not_duplicate_violations():
+    """Saving the same receipt twice must not insert orphan/duplicate violations."""
+    resp = _make_pass_response()
+    req = VerifyRequest(
+        request_id="req_replay",
+        policy_id="p",
+        source_data={},
+        ai_output=AIOutputInput(format="json", payload={}),
+    )
+    pg_conn = FakePostgresConnection()
+    ledger = PostgresLedger(pg_conn, migration_sql="CREATE TABLE t (id int);")
+
+    await ledger.save_receipt(req, resp)
+    await ledger.save_receipt(req, resp)  # idempotent replay
+
+    assert len(pg_conn.audit_runs) == 1
 
 
 @pytest.mark.asyncio
