@@ -6,6 +6,7 @@
 - Added `INV-006` (`tax_matches_source_rate`): reported tax must equal `subtotal * tax_rate`.
 - Added `INV-007` (`discount_matches_source`): reported discount must equal `source.discount_amount`.
 - Added `INV-008` (`line_items_match_source`): every claimed line item (by SKU) must match its source amount within tolerance. Catches wrong per-line amounts in JSON and Markdown table outputs.
+- Added `INV-009` (`prose_amounts_match_grand_total`): every standalone currency amount in Markdown prose must match grand total within tolerance. Catches invented figures like "we owe $9,999,999".
 - Fake tax/discount values that were previously self-consistent now correctly fail.
 
 ### Engine (`verifier/ast_eval.py`)

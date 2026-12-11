@@ -59,6 +59,12 @@ class MarkdownClaimExtractor:
     # Percent variance: +15.2% / -12.4%.
     _PERCENT = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*%")
 
+    # Standalone currency amounts in prose: $9,999,999, €42.05, USD 50.00, etc.
+    _CURRENCY_AMOUNT = re.compile(
+        r"(?:[\$€£₹]\s*|\b(?:USD|EUR|GBP|INR)\s*)"
+        r"(\d[\d,]*(?:\.\d+)?)"
+    )
+
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
@@ -121,6 +127,12 @@ class MarkdownClaimExtractor:
                     else:
                         claims[label] = parsed
                     spans[f"$.{label}"] = (idx + 1, idx + 1)
+            else:
+                # Standalone currency amounts in prose: "we owe $9,999,999"
+                amounts = self._extract_prose_amounts(stripped)
+                if amounts:
+                    claims.setdefault("prose_amounts", []).extend(amounts)
+                    spans["$.prose_amounts"] = (idx + 1, idx + 1)
             idx += 1
 
     def _consume_table(
@@ -193,6 +205,22 @@ class MarkdownClaimExtractor:
             return Decimal(str(value))
         except (InvalidOperation, ValueError, TypeError):
             return value
+
+    def _extract_prose_amounts(self, line: str) -> list[Decimal]:
+        """Extract standalone currency amounts from a prose line.
+
+        Only lines that are NOT key/value or table rows reach here. This
+        catches standalone figures like "we owe $9,999,999" so they can be
+        verified against ground-truth totals instead of slipping through.
+        """
+        amounts: list[Decimal] = []
+        for match in self._CURRENCY_AMOUNT.finditer(line):
+            raw = match.group(1)
+            try:
+                amounts.append(Decimal(self._COMMAS.sub("", raw)))
+            except (InvalidOperation, ValueError):
+                continue
+        return amounts
 
     # ------------------------------------------------------------------ #
     # Citations

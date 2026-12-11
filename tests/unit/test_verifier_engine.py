@@ -249,6 +249,74 @@ def test_phantom_line_item_fails_inv008() -> None:
     assert any(v.invariant_id == "INV-008" for v in resp.violations)
 
 
+def test_prose_amount_matches_grand_total_passes_inv009() -> None:
+    """A prose amount matching grand total passes INV-009."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+        "prose_amounts": [442.05],
+    }
+    req = VerifyRequest(
+        request_id="req_prose_ok",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.PASS
+    assert not any(v.invariant_id == "INV-009" for v in resp.violations)
+
+
+def test_wrong_prose_amount_fails_inv009() -> None:
+    """A prose amount not matching grand total fails INV-009."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+        "prose_amounts": [9999999.00],  # should be 442.05
+    }
+    req = VerifyRequest(
+        request_id="req_prose_bad",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-009" for v in resp.violations)
+
+
+def test_no_prose_amounts_skips_inv009() -> None:
+    """Without prose_amounts in claims, INV-009 is skipped (when_present)."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+    }
+    req = VerifyRequest(
+        request_id="req_prose_none",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.PASS
+    assert not any(v.invariant_id == "INV-009" for v in resp.violations)
+
+
 def test_malicious_policy_fails_fast_at_load_time() -> None:
     malicious = {
         "policy_name": "evil_policy",

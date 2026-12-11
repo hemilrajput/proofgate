@@ -24,6 +24,9 @@ ALLOWED_FUNCTIONS: dict[str, Any] = {
     "len": len,
     "Decimal": lambda val: Decimal(str(val)),
     "within": lambda actual, expected, tol: abs(Decimal(str(actual)) - Decimal(str(expected))) <= Decimal(str(tol)),
+    "all_within": lambda values, expected, tol: all(
+        abs(Decimal(str(v)) - Decimal(str(expected))) <= Decimal(str(tol)) for v in values
+    ),
 }
 
 BINARY_OPS: dict[type[ast.operator], Any] = {

@@ -58,3 +58,21 @@ def test_empty_markdown_returns_empty_claims():
     result = MarkdownClaimExtractor().extract("")
     assert result.claims == {}
     assert result.source_spans == {}
+
+
+def test_extracts_standalone_currency_amounts_from_prose():
+    claims = _extract("The total we owe is $9,999,999.\nNo other figures here.")
+    assert "prose_amounts" in claims
+    assert Decimal("9999999") in claims["prose_amounts"]
+
+
+def test_extracts_multiple_prose_amounts():
+    claims = _extract("We owe $100.00 and also €50.00 for shipping.")
+    assert "prose_amounts" in claims
+    assert Decimal("100.00") in claims["prose_amounts"]
+    assert Decimal("50.00") in claims["prose_amounts"]
+
+
+def test_prose_amounts_not_extracted_from_kv_lines():
+    claims = _extract("- Subtotal: $100.00\n- Grand Total: $110.00")
+    assert "prose_amounts" not in claims

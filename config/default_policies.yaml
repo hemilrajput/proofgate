@@ -64,3 +64,10 @@ invariants:
     description: "Every claimed line item (by SKU) must match its source amount within tolerance."
     check_type: "LINE_ITEM_MATCH"
     severity: "BLOCKING"
+
+  - id: "INV-009"
+    name: "prose_amounts_match_grand_total"
+    description: "Every standalone currency amount in prose must match grand total within tolerance."
+    expr: "all_within(claim.prose_amounts, claim.grand_total, 0.01)"
+    when_present: true
+    severity: "BLOCKING"
