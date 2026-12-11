@@ -3,8 +3,11 @@ export type { ProofGateClientOptions } from "./client.js";
 export type {
   AIOutputInput,
   ErrorCode,
+  ExtractionCoverage,
   HealthResponse,
+  RepairAttemptRecord,
   RepairConfig,
+  RepairLineage,
   RuleViolation,
   Severity,
   ValidatePolicyRequest,

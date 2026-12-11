@@ -28,6 +28,8 @@ export interface AIOutputInput {
 export interface RepairConfig {
   enabled?: boolean;
   max_attempts?: number;
+  max_tokens?: number;
+  failure_mode?: "FAIL_CLOSED" | "FAIL_OPEN";
 }
 
 export interface VerifyRequest {
@@ -56,6 +58,30 @@ export interface VerificationSummary {
   blocking_failures: number;
 }
 
+export interface ExtractionCoverage {
+  extracted_claims: number;
+  total_numeric_tokens: number;
+  coverage_ratio: number;
+}
+
+export interface RepairAttemptRecord {
+  attempt_number: number;
+  target_nodes: string[];
+  patch_diff: string;
+  violations_before: number;
+  violations_after: number;
+  accepted: boolean;
+  rejection_reason?: string | null;
+}
+
+export interface RepairLineage {
+  original_output_hash: string;
+  final_output_hash: string;
+  total_attempts: number;
+  aborted_reason?: string | null;
+  attempts: RepairAttemptRecord[];
+}
+
 export interface VerifyResponse {
   status: VerificationStatus;
   idempotency_key: string;
@@ -63,8 +89,12 @@ export interface VerifyResponse {
   output_hash: string;
   policy_hash: string;
   receipt_signature: string;
+  ed25519_signature?: string | null;
   summary: VerificationSummary;
   violations: RuleViolation[];
+  coverage?: ExtractionCoverage | null;
+  repair_lineage?: RepairLineage | null;
+  repaired_output?: AIOutputInput | null;
   latency_ms: number;
   verified_at: string;
 }
