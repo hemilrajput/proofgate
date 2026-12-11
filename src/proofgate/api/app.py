@@ -103,17 +103,15 @@ def _load_signing_key() -> bytes | None:
     Reads ``PG_SIGNING_PRIVATE_KEY_PEM`` (raw PEM bytes) or
     ``PG_SIGNING_PRIVATE_KEY_PATH`` (path to a PEM file). Returns ``None`` when
     neither is configured, in which case receipts carry only the unkeyed
-    SHA-256 ``receipt_signature``.
+    SHA-256 ``receipt_signature``. A configured-but-unreadable key file is a
+    hard error: silently emitting unsigned receipts would be worse.
     """
     pem = os.getenv("PG_SIGNING_PRIVATE_KEY_PEM")
     if pem:
         return pem.encode("utf-8")
     path = os.getenv("PG_SIGNING_PRIVATE_KEY_PATH")
     if path:
-        try:
-            return Path(path).read_bytes()
-        except OSError:
-            return None
+        return Path(path).read_bytes()
     return None
 
 
@@ -276,7 +274,13 @@ async def verify_endpoint(request: Request) -> JSONResponse:
         )
 
         # 11. Warm the Redis cache only after the durable Postgres commit.
-        await redis_coordinator.set_cached_receipt(idempotency_key, resp)  # type: ignore[union-attr]
+        #     Cache under the receipt's own key AND the original request key:
+        #     a REPAIRED receipt carries a key recomputed from the repaired
+        #     payload (Postgres stores it under that key), while repeated
+        #     identical requests still arrive under the original key.
+        await redis_coordinator.set_cached_receipt(resp.idempotency_key, resp)  # type: ignore[union-attr]
+        if resp.idempotency_key != idempotency_key:
+            await redis_coordinator.set_cached_receipt(idempotency_key, resp)  # type: ignore[union-attr]
 
         return JSONResponse(content=json.loads(resp.model_dump_json()))
     except VerificationEvaluationError as exc:

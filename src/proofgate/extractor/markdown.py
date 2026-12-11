@@ -107,8 +107,10 @@ class MarkdownClaimExtractor:
                 table_start = idx + 1  # 1-based line number of header
                 rows, next_idx = self._consume_table(lines, idx)
                 if rows:
-                    claims["items"] = rows
-                    spans["$.items"] = (table_start, next_idx)
+                    # Merge tables instead of overwriting: a later summary
+                    # table must not hide an earlier line-items table.
+                    claims.setdefault("items", []).extend(rows)
+                    spans.setdefault("$.items", (table_start, next_idx))
                 idx = max(idx + 1, next_idx)
                 continue
 

@@ -37,6 +37,22 @@ def test_extracts_markdown_table_rows():
     ]
 
 
+def test_multiple_tables_are_merged_not_overwritten():
+    """A later summary table must not hide an earlier line-items table."""
+    text = (
+        "| SKU | Amount |\n"
+        "|-----|--------|\n"
+        "| SKU-101 | 300.00 |\n"
+        "\n"
+        "| Metric | Value |\n"
+        "|--------|-------|\n"
+        "| Tax | 30.00 |\n"
+    )
+    claims = _extract(text)
+    skus = [row.get("SKU") for row in claims["items"] if "SKU" in row]
+    assert skus == ["SKU-101"]
+
+
 def test_extracts_inline_citations():
     claims = _extract("See [ID:INV-2026-0042] and `SKU-205` for details.")
     assert "INV-2026-0042" in claims["cited_entities"]
