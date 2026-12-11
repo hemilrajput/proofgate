@@ -317,6 +317,57 @@ def test_no_prose_amounts_skips_inv009() -> None:
     assert not any(v.invariant_id == "INV-009" for v in resp.violations)
 
 
+def test_inv009_does_not_crash_on_non_numeric_prose() -> None:
+    """INV-009 returns FAIL instead of crashing when prose_amounts has non-numeric values."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+        "prose_amounts": [None, "not_a_number"],
+    }
+    req = VerifyRequest(
+        request_id="req_prose_non_numeric",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-009" for v in resp.violations)
+
+
+def test_markdown_total_kv_extracts_prose_amount() -> None:
+    """Markdown 'Total: $9,999,999' (unrecognized label) fails INV-009 via prose extraction."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    source = {
+        "invoice_id": "INV-1",
+        "line_items": [{"sku": "SKU-1", "amount": "100.00"}],
+        "tax_rate": "0.10",
+        "discount_amount": "0.00",
+        "grand_total": "110.00",
+    }
+    md = """Invoice [INV-1]
+- Subtotal: $100.00
+- Tax: $10.00
+- Discount: $0.00
+- Grand Total: $110.00
+
+Total: $9,999,999"""
+    req = VerifyRequest(
+        request_id="req_md_prose_bad",
+        policy_id="standard_audit_report",
+        source_data=source,
+        ai_output=AIOutputInput(format="markdown", payload=md),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-009" for v in resp.violations)
+
+
 def test_wrong_tax_amount_fails_inv006() -> None:
     """Wrong tax_amount vs subtotal*tax_rate fails INV-006 even if grand_total is self-consistent."""
     policy = load_policy(DEFAULT_POLICY_PATH)

@@ -90,3 +90,26 @@ def test_extracts_standalone_multi_segment_entity_ids():
     claims = _extract("Order INV-2026-1001 shipped via SKU-ABC-123.")
     assert "INV-2026-1001" in claims["cited_entities"]
     assert "SKU-ABC-123" in claims["cited_entities"]
+
+
+def test_extracts_prose_amounts_from_unrecognized_kv_lines():
+    """Unrecognized KV labels (e.g. 'Total:', 'Grand:') still extract currency amounts as prose."""
+    claims = _extract("Total: $420.50\nGrand: $1,234.56")
+    assert "prose_amounts" in claims
+    assert Decimal("420.50") in claims["prose_amounts"]
+    assert Decimal("1234.56") in claims["prose_amounts"]
+
+
+def test_extracts_negative_currency_from_kv_lines():
+    """Negative currency in unrecognized KV lines is extracted as prose amount."""
+    claims = _extract("Refund: -$25.00")
+    assert "prose_amounts" in claims
+    assert Decimal("25.00") in claims["prose_amounts"]
+
+
+def test_prose_amounts_from_mixed_kv_and_prose():
+    """Both KV values and standalone prose amounts are collected."""
+    claims = _extract("Total: $420.50\nWe owe $9,999,999.")
+    assert "prose_amounts" in claims
+    assert Decimal("420.50") in claims["prose_amounts"]
+    assert Decimal("9999999") in claims["prose_amounts"]

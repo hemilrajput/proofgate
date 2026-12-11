@@ -15,6 +15,33 @@ MAX_AST_DEPTH = 20
 
 ALLOWED_ROOT_NAMES = frozenset({"claim", "source", "line_items", "meta"})
 
+def _safe_within(actual: Any, expected: Any, tol: Any) -> bool:
+    """Return True if actual is within tolerance of expected.
+
+    Returns False (never crashes) for non-numeric or None values so that
+    invariants like INV-009 fail gracefully instead of raising.
+    """
+    try:
+        return abs(Decimal(str(actual)) - Decimal(str(expected))) <= Decimal(str(tol))
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+
+
+def _safe_all_within(values: Any, expected: Any, tol: Any) -> bool:
+    """Return True if every value in values is within tolerance of expected.
+
+    Returns False (never crashes) for non-numeric or None values. An empty
+    list is vacuously True.
+    """
+    try:
+        return all(
+            abs(Decimal(str(v)) - Decimal(str(expected))) <= Decimal(str(tol))
+            for v in values
+        )
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+
+
 ALLOWED_FUNCTIONS: dict[str, Any] = {
     "abs": abs,
     "round": lambda val, ndigits=0: round(val, int(ndigits)),
@@ -23,10 +50,8 @@ ALLOWED_FUNCTIONS: dict[str, Any] = {
     "sum": lambda items: sum(items, Decimal("0")),
     "len": len,
     "Decimal": lambda val: Decimal(str(val)),
-    "within": lambda actual, expected, tol: abs(Decimal(str(actual)) - Decimal(str(expected))) <= Decimal(str(tol)),
-    "all_within": lambda values, expected, tol: all(
-        abs(Decimal(str(v)) - Decimal(str(expected))) <= Decimal(str(tol)) for v in values
-    ),
+    "within": _safe_within,
+    "all_within": _safe_all_within,
 }
 
 BINARY_OPS: dict[type[ast.operator], Any] = {

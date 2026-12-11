@@ -75,3 +75,21 @@ def test_within_helper_function():
     ctx = {"claim": {"grand_total": "110.01", "subtotal": "100.00", "tax_amount": "10.00"}}
     assert SafeASTEvaluator.evaluate("within(claim.grand_total, claim.subtotal + claim.tax_amount, 0.01)", ctx) is True
     assert SafeASTEvaluator.evaluate("within(claim.grand_total, claim.subtotal + claim.tax_amount, 0.005)", ctx) is False
+
+
+def test_within_handles_none_without_crashing():
+    """within() returns False for None values instead of raising InvalidOperation."""
+    ctx = {"claim": {"amount": None}}
+    assert SafeASTEvaluator.evaluate("within(claim.amount, 100, 0.01)", ctx) is False
+
+
+def test_all_within_handles_none_without_crashing():
+    """all_within() returns False for None values instead of raising InvalidOperation."""
+    ctx = {"claim": {"amounts": [None, "not_a_number"]}}
+    assert SafeASTEvaluator.evaluate("all_within(claim.amounts, 100, 0.01)", ctx) is False
+
+
+def test_all_within_empty_list_is_vacuously_true():
+    """all_within() with empty list returns True (vacuously true)."""
+    ctx = {"claim": {"amounts": []}}
+    assert SafeASTEvaluator.evaluate("all_within(claim.amounts, 100, 0.01)", ctx) is True

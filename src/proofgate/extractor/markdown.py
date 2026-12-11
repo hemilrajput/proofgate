@@ -127,6 +127,14 @@ class MarkdownClaimExtractor:
                     else:
                         claims[label] = parsed
                     spans[f"$.{label}"] = (idx + 1, idx + 1)
+                else:
+                    # Unrecognized KV label (e.g. "Total:", "Grand:"): still
+                    # extract any currency amounts from the value as prose
+                    # amounts so INV-009 can verify them against grand total.
+                    amounts = self._extract_prose_amounts(raw_value)
+                    if amounts:
+                        claims.setdefault("prose_amounts", []).extend(amounts)
+                        spans["$.prose_amounts"] = (idx + 1, idx + 1)
             else:
                 # Standalone currency amounts in prose: "we owe $9,999,999"
                 amounts = self._extract_prose_amounts(stripped)
