@@ -1,5 +1,23 @@
 # Changelog
 
+## [v0.2.0] — 2026-12-11
+
+### Verification policy (`config/default_policies.yaml`)
+- Added `INV-008` (`line_items_match_source`, `LINE_ITEM_MATCH`): bidirectional line-item matching — claimed items verified against source, and source items missing from claim are flagged.
+- Added `INV-009` (`prose_amounts_match_grand_total`): standalone currency amounts in Markdown prose must match grand total within tolerance.
+
+### Engine (`verifier/engine.py`)
+- `LINE_ITEM_MATCH` is now bidirectional: source line items missing from claim output fail with `MISSING_CLAIM_FIELD`.
+
+### Markdown extractor (`extractor/markdown.py`)
+- Fixed `_ENTITY_ID` regex to match multi-segment IDs like `INV-2026-1001` and `SKU-ABC-123` (previously stopped at first `-`).
+- Standalone currency amounts in prose are now extracted into `claims.prose_amounts` for INV-009 verification.
+
+### Benchmarks (`benchmarks/`)
+- Dataset expanded from 200 to 220 cases (11 categories × 20).
+- New `clean_markdown` category tests for false positives on clean Markdown output.
+- All 220 cases: 100.00% recall, 0.00% false positives, 100.00% determinism.
+
 ## [v0.1.0] — 2026-12-11
 
 ### Verification policy (`config/default_policies.yaml`)

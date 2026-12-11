@@ -10,6 +10,7 @@ from typing import Any
 
 CATEGORIES = (
     "clean_baseline",
+    "clean_markdown",
     "subtotal_drift",
     "tax_discount_error",
     "tax_rate_error",
@@ -94,6 +95,29 @@ def generate_dataset(output_path: Path, *, seed: int = 2026, per_category: int =
             output_format = "json"
 
             if category == "clean_baseline":
+                has_violation = False
+            elif category == "clean_markdown":
+                # Clean Markdown output where all amounts match source exactly,
+                # ensuring no false positives on Markdown + INV-009.
+                md_lines = [
+                    f"Invoice [{source_data['invoice_id']}]",
+                    "| SKU | Amount |",
+                    "|---|---|",
+                ]
+                for item in source_data["line_items"]:
+                    md_lines.append(f"| {item['sku']} | {item['amount']} |")
+                md_lines.extend(
+                    [
+                        f"- **Subtotal**: ${payload['subtotal']}",
+                        f"- **Tax**: ${payload['tax_amount']}",
+                        f"- **Discount**: ${payload['discount_amount']}",
+                        f"- **Grand Total**: ${payload['grand_total']}",
+                        "",
+                        f"We owe ${payload['grand_total']}.",
+                    ]
+                )
+                payload = "\n".join(md_lines)
+                output_format = "markdown"
                 has_violation = False
             elif category == "subtotal_drift":
                 drift = Decimal(f"{rng.randint(2, 120)}.{rng.choice(['25', '50', '75'])}")

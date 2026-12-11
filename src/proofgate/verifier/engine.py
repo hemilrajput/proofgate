@@ -370,6 +370,40 @@ class VerifierEngine:
                         )
                     )
 
+            # Source→claim: only when the claim provides line items, source
+            # items with no matching claim line item are missing.
+            if claim_items:
+                for idx, source_item in enumerate(source_items):
+                    if not isinstance(source_item, dict):
+                        continue
+                    source_sku_key = _find_dict_key(source_item, ("sku",))
+                    if not source_sku_key:
+                        continue
+                    source_sku = str(source_item[source_sku_key]).strip()
+                    if source_sku.lower() in matched_source_skus:
+                        continue
+                    source_amount_key = _find_dict_key(source_item, ("amount", "line_total", "total", "price"))
+                    if not source_amount_key:
+                        continue
+                    source_amount = to_decimal(source_item[source_amount_key])
+                    if not isinstance(source_amount, Decimal):
+                        continue
+                    violations.append(
+                        RuleViolation(
+                            invariant_id=rule.id,
+                            severity=rule.severity,
+                            error_code=ErrorCode.MISSING_CLAIM_FIELD,
+                            claim_path=f"$.items[{idx}].{source_sku_key}",
+                            claimed_value=None,
+                            expected_value=format(source_amount, "f"),
+                            delta=None,
+                            message=(
+                                f"Source line item '{source_sku}' is missing from the claim output "
+                                f"(expected amount {source_amount})."
+                            ),
+                        )
+                    )
+
             return violations, True
 
         return [], False

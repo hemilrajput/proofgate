@@ -365,6 +365,32 @@ def test_wrong_discount_amount_fails_inv007() -> None:
     assert any(v.invariant_id == "INV-007" for v in resp.violations)
 
 
+def test_missing_source_line_item_fails_inv008() -> None:
+    """Source line item missing from claim fails INV-008 (source→claim direction)."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    # Source has SKU-101 and SKU-205, claim only mentions SKU-101
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 20.50,
+        "grand_total": 442.05,
+        "items": [
+            {"sku": "SKU-101", "amount": 300.00},
+        ],
+    }
+    req = VerifyRequest(
+        request_id="req_source_missing",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-008" for v in resp.violations)
+
+
 def test_malicious_policy_fails_fast_at_load_time() -> None:
     malicious = {
         "policy_name": "evil_policy",

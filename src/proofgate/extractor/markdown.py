@@ -53,7 +53,7 @@ class MarkdownClaimExtractor:
     _BRACKET_CITATION = re.compile(r"\[ID:([A-Za-z0-9_-]+)\]")
     _BACKTICK_CITATION = re.compile(r"`([A-Za-z0-9_-]+)`")
     _ENTITY_ID = re.compile(
-        r"\b(INV|SKU|CUST|ORD|TXN|ACC|REF)[-_][A-Za-z0-9]+\b"
+        r"\b(INV|SKU|CUST|ORD|TXN|ACC|REF)(?:[-_][A-Za-z0-9]+)+\b"
     )
 
     # Percent variance: +15.2% / -12.4%.

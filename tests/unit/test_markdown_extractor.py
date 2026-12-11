@@ -76,3 +76,17 @@ def test_extracts_multiple_prose_amounts():
 def test_prose_amounts_not_extracted_from_kv_lines():
     claims = _extract("- Subtotal: $100.00\n- Grand Total: $110.00")
     assert "prose_amounts" not in claims
+
+
+def test_extracts_multi_segment_entity_ids():
+    """Entity IDs with multiple dash segments (INV-2026-1001) are extracted fully."""
+    claims = _extract("See [INV-2026-1001] and `SKU-ABC-123` for details.")
+    assert "INV-2026-1001" in claims["cited_entities"]
+    assert "SKU-ABC-123" in claims["cited_entities"]
+
+
+def test_extracts_standalone_multi_segment_entity_ids():
+    """Standalone entity IDs with multiple dash segments are extracted."""
+    claims = _extract("Order INV-2026-1001 shipped via SKU-ABC-123.")
+    assert "INV-2026-1001" in claims["cited_entities"]
+    assert "SKU-ABC-123" in claims["cited_entities"]
