@@ -139,7 +139,8 @@ class FakePostgresConnection:
                 "warning_count": params[11],
                 "latency_ms": params[13],
                 "receipt_signature": params[14],
-                "verified_at": params[15],
+                "ed25519_signature": params[15],
+                "verified_at": params[16],
             }
         elif "claim_violations" in query:
             self.violations.append(
@@ -329,6 +330,25 @@ async def test_ledger_save_and_get_roundtrip():
     assert got.source_hash == resp.source_hash
     assert got.receipt_signature == resp.receipt_signature
     assert got.summary.blocking_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_ledger_roundtrip_preserves_ed25519_signature():
+    """The Ed25519 signature survives the Postgres ledger round-trip."""
+    resp = _make_pass_response().model_copy(update={"ed25519_signature": "c2lnbmF0dXJl"})
+    req = VerifyRequest(
+        request_id="req_sign",
+        policy_id="standard_audit_report",
+        source_data={"invoice_id": "INV-1"},
+        ai_output=AIOutputInput(format="json", payload={"subtotal": 1.0}),
+    )
+
+    ledger = PostgresLedger(FakePostgresConnection(), migration_sql="CREATE TABLE t (id int);")
+    await ledger.save_receipt(req, resp)
+
+    got = await ledger.get_receipt(resp.idempotency_key)
+    assert got is not None
+    assert got.ed25519_signature == "c2lnbmF0dXJl"
 
 
 @pytest.mark.asyncio

@@ -46,6 +46,11 @@ services:
       LOG_LEVEL: info
       POLICY_DIR: /app/config
       MAX_PAYLOAD_BYTES: "2097152"
+      # Surgical repair provider: fake (default, no key), openai, anthropic, gemini.
+      REPAIR_PROVIDER: fake
+      # OPENAI_API_KEY: ...
+      # OPENAI_BASE_URL: http://host.docker.internal:11434/v1   # local Ollama
+      # PG_SIGNING_PRIVATE_KEY_PATH: /app/secrets/receipt-signing-key.pem
     ports:
       - "8000:8000"
     volumes:

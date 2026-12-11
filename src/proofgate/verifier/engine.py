@@ -172,7 +172,11 @@ class VerifierEngine:
                 coverage_ratio=1.0,
             )
         raw = request.ai_output.payload if isinstance(request.ai_output.payload, str) else ""
-        total_tokens = len(re.findall(r"\b\d[\d.,]*\b", raw))
+        # Count standalone numeric tokens only: strip entity IDs (INV-2026-1001)
+        # and ISO dates (2026-12-10) first, since they are identifiers, not claims.
+        cleaned = re.sub(r"\b[A-Za-z]{2,}[-_][A-Za-z0-9-]+", " ", raw)
+        cleaned = re.sub(r"\b\d{4}-\d{1,2}-\d{1,2}\b", " ", cleaned)
+        total_tokens = len(re.findall(r"\b\d[\d.,]*\b", cleaned))
         extracted = len(claim_payload)
         ratio = 1.0 if total_tokens == 0 else round(min(1.0, extracted / total_tokens), 4)
         return ExtractionCoverage(

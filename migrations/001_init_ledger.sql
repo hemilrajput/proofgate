@@ -20,9 +20,13 @@ CREATE TABLE IF NOT EXISTS audit_runs (
     repair_attempts    INTEGER NOT NULL DEFAULT 0,
     latency_ms         NUMERIC(10, 3) NOT NULL,
     receipt_signature  CHAR(64) NOT NULL,
+    ed25519_signature  TEXT,
     prev_receipt_hash  CHAR(64),
     verified_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Additive migration for ledgers created before Ed25519 receipt signing.
+ALTER TABLE audit_runs ADD COLUMN IF NOT EXISTS ed25519_signature TEXT;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_runs_idempotency
     ON audit_runs (idempotency_key);

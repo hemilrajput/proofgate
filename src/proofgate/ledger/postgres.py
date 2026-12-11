@@ -146,9 +146,10 @@ class PostgresLedger:
                     id, idempotency_key, request_id, policy_id, policy_version,
                     source_hash, output_hash, policy_hash, status,
                     rules_checked, blocking_failures, warning_count,
-                    repair_attempts, latency_ms, receipt_signature, verified_at
+                    repair_attempts, latency_ms, receipt_signature,
+                    ed25519_signature, verified_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING
                 """,
                 run_id,
@@ -166,6 +167,7 @@ class PostgresLedger:
                 repair_attempts,
                 resp.latency_ms,
                 resp.receipt_signature,
+                resp.ed25519_signature,
                 resp.verified_at,
             )
 
@@ -197,7 +199,7 @@ class PostgresLedger:
             """
             SELECT id, idempotency_key, source_hash, output_hash, policy_hash,
                    status, rules_checked, blocking_failures, warning_count,
-                   latency_ms, receipt_signature, verified_at
+                   latency_ms, receipt_signature, ed25519_signature, verified_at
             FROM audit_runs
             WHERE idempotency_key = %s
             """,
@@ -239,6 +241,7 @@ class PostgresLedger:
             output_hash=row["output_hash"],
             policy_hash=row["policy_hash"],
             receipt_signature=row["receipt_signature"],
+            ed25519_signature=row.get("ed25519_signature"),
             summary=VerificationSummary(
                 total_rules_checked=row["rules_checked"],
                 passed=max(0, row["rules_checked"] - row["blocking_failures"]),
