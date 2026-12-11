@@ -131,17 +131,17 @@ print(f"receipt_signature={resp.receipt_signature}")
 
 ## Benchmarks
 
-Measured offline on the deterministic 120-case synthetic dataset (`seed=2026`):
+Measured offline on the deterministic 200-case synthetic dataset (`seed=2026`):
 
 | Metric | ProofGate Core |
 |---|---|
-| Total Cases | 120 |
-| Scoped Hallucination Recall | 100.00% (100/100) |
+| Total Cases | 200 |
+| Scoped Hallucination Recall | 100.00% (180/180) |
 | Clean Baseline False Positives | 0.00% (0/20) |
 | Determinism (2-run identical receipts) | 100.00% |
-| Mean Latency | 0.647 ms |
-| P50 Latency | 0.429 ms |
-| P95 Latency | 1.177 ms |
+| Mean Latency | 1.033 ms |
+| P50 Latency | 0.934 ms |
+| P95 Latency | 1.981 ms |
 
 Full results: [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) |
 Generator: [`benchmarks/generate_dataset.py`](benchmarks/generate_dataset.py) |

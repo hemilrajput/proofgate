@@ -6,13 +6,13 @@ Measured offline on the deterministic 120-case synthetic dataset (`seed=2026`).
 
 | Metric | ProofGate Core |
 |---|---|
-| Total Cases | 120 |
-| Scoped Hallucination Recall | 100.00% (100/100) |
+| Total Cases | 200 |
+| Scoped Hallucination Recall | 100.00% (180/180) |
 | Clean Baseline False Positives | 0.00% (0/20) |
 | Determinism (2-run identical receipts) | 100.00% |
-| Mean Latency | 1.807 ms |
-| P50 Latency | 1.696 ms |
-| P95 Latency | 3.016 ms |
+| Mean Latency | 1.214 ms |
+| P50 Latency | 1.008 ms |
+| P95 Latency | 2.516 ms |
 
 ## Category Breakdown
 
@@ -21,6 +21,10 @@ Measured offline on the deterministic 120-case synthetic dataset (`seed=2026`).
 | `clean_baseline` | 20 | 20 | 100.00% |
 | `subtotal_drift` | 20 | 20 | 100.00% |
 | `tax_discount_error` | 20 | 20 | 100.00% |
+| `tax_rate_error` | 20 | 20 | 100.00% |
+| `discount_error` | 20 | 20 | 100.00% |
+| `line_item_error` | 20 | 20 | 100.00% |
 | `phantom_citation` | 20 | 20 | 100.00% |
 | `variance_flip` | 20 | 20 | 100.00% |
 | `negative_amount` | 20 | 20 | 100.00% |
+| `prose_amount_error` | 20 | 20 | 100.00% |

@@ -317,6 +317,54 @@ def test_no_prose_amounts_skips_inv009() -> None:
     assert not any(v.invariant_id == "INV-009" for v in resp.violations)
 
 
+def test_wrong_tax_amount_fails_inv006() -> None:
+    """Wrong tax_amount vs subtotal*tax_rate fails INV-006 even if grand_total is self-consistent."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    # Source: subtotal=420.50, tax_rate=0.10 -> expected tax=42.05
+    # Claim: tax=500.00 but grand_total kept equation-consistent (420.50+500-20.50=900.00)
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 500.00,  # should be 42.05
+        "discount_amount": 20.50,
+        "grand_total": 900.00,  # equation-consistent: 420.50 + 500.00 - 20.50
+    }
+    req = VerifyRequest(
+        request_id="req_tax_wrong",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-006" for v in resp.violations)
+
+
+def test_wrong_discount_amount_fails_inv007() -> None:
+    """Wrong discount_amount vs source fails INV-007 even if grand_total is self-consistent."""
+    policy = load_policy(DEFAULT_POLICY_PATH)
+    # Source: discount_amount=20.50
+    # Claim: discount=500.00 but grand_total kept equation-consistent
+    payload = {
+        "cited_invoice_id": "INV-2026-0042",
+        "cited_skus": ["SKU-101", "SKU-205"],
+        "subtotal": 420.50,
+        "tax_amount": 42.05,
+        "discount_amount": 500.00,  # should be 20.50
+        "grand_total": -37.45,  # equation-consistent: 420.50 + 42.05 - 500.00
+    }
+    req = VerifyRequest(
+        request_id="req_discount_wrong",
+        policy_id="standard_audit_report",
+        source_data=_base_source(),
+        ai_output=AIOutputInput(format="json", payload=payload),
+    )
+    resp = verify(req, policy)
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.invariant_id == "INV-007" for v in resp.violations)
+
+
 def test_malicious_policy_fails_fast_at_load_time() -> None:
     malicious = {
         "policy_name": "evil_policy",

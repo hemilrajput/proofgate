@@ -88,6 +88,7 @@ Policies are authored in YAML (`config/*.yaml`) and validated at load time befor
 | `AST_EXPR` (default) | Evaluates safe mathematical/boolean expression against `claim` and `source` | `expr` |
 | `GROUNDING_REF` | Verifies every cited ID/entity in `claim` exists in `FactGraph` | `target_field`, `source_collection` |
 | `VARIANCE_CHECK` | Compares percentage delta between two periods against ground truth | `baseline_field`, `current_field`, `claimed_pct_field`, `tolerance` |
+| `LINE_ITEM_MATCH` | Matches every claimed line item (by SKU) to its source amount within tolerance | none |
 | `SCHEMA_INVARIANT` | Checks structural constraints (non-empty arrays, required citations) | `rule` |
 
 ### 2.2 Allowed AST Grammar (Strict Allowlist)
@@ -98,7 +99,7 @@ Only safe, side-effect-free expressions are permitted by `SafeASTEvaluator`:
 - **Unary Operators:** `+`, `-`, `not`.
 - **Comparisons:** `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`.
 - **Boolean Ops:** `and`, `or`.
-- **Allowlisted Functions:** `abs()`, `round()`, `min()`, `max()`, `sum()`, `len()`, `Decimal()`.
+- **Allowlisted Functions:** `abs()`, `round()`, `min()`, `max()`, `sum()`, `len()`, `Decimal()`, `within()`, `all_within()`.
 - **Attribute/Index Access:** Restricted exclusively to registered namespaces (`claim`, `source`, `line_items`, `meta`). Access to dunder attributes (`__class__`, `__dict__`, `__globals__`, etc.) raises `PolicySecurityError` immediately at parse time.
 
 ---
@@ -127,6 +128,24 @@ Only safe, side-effect-free expressions are permitted by `SafeASTEvaluator`:
 | `PG_POLICY_SECURITY_ERROR` | Security | Disallowed AST node, dunder access, or unapproved function call |
 | `PG_LOCK_CONTENTION` | Concurrency | Redis atomic mutex held by active worker for same `idempotency_key` |
 | `PG_REPAIR_EXHAUSTED` | Repair | Bounded surgical repair retries reached limit without valid output |
+
+---
+
+### 2.4 Default Invariants (`config/default_policies.yaml`)
+
+The `standard_audit_report` policy includes the following invariants by default:
+
+| ID | Name | Check Type | Description | Severity |
+|---|---|---|---|---|
+| `INV-001` | `line_items_sum_matches_subtotal` | `AST_EXPR` | Sum of all verified line item amounts equals stated subtotal. | `BLOCKING` |
+| `INV-002` | `grand_total_equation` | `AST_EXPR` | Subtotal plus tax minus discount equals grand total. | `BLOCKING` |
+| `INV-003` | `non_negative_billed_amounts` | `AST_EXPR` | Subtotal, tax, discount, and grand total are not negative. | `BLOCKING` |
+| `INV-004` | `citation_record_exists` | `GROUNDING_REF` | Every cited entity ID/SKU exists in the Fact Graph. | `BLOCKING` |
+| `INV-005` | `delta_percentage_accuracy` | `VARIANCE_CHECK` | Reported growth/variance percentage matches ground-truth delta. | `WARNING` |
+| `INV-006` | `tax_matches_source_rate` | `AST_EXPR` | Reported tax equals `subtotal * source.tax_rate`. Catches invented tax values even when grand_total is self-consistent. | `BLOCKING` |
+| `INV-007` | `discount_matches_source` | `AST_EXPR` | Reported discount equals `source.discount_amount`. Catches invented discount values even when grand_total is self-consistent. | `BLOCKING` |
+| `INV-008` | `line_items_match_source` | `LINE_ITEM_MATCH` | Every claimed line item (matched by SKU) has an amount matching its source within tolerance. Catches wrong per-line amounts in JSON tables and Markdown tables. | `BLOCKING` |
+| `INV-009` | `prose_amounts_match_grand_total` | `AST_EXPR` | Every standalone currency amount in Markdown prose matches `grand_total` within tolerance. Catches invented figures in narrative text (e.g. "we owe $9,999,999"). `when_present: true` — skipped when no prose amounts are extracted. | `BLOCKING` |
 
 ---
 

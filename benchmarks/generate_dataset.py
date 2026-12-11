@@ -12,9 +12,13 @@ CATEGORIES = (
     "clean_baseline",
     "subtotal_drift",
     "tax_discount_error",
+    "tax_rate_error",
+    "discount_error",
+    "line_item_error",
     "phantom_citation",
     "variance_flip",
     "negative_amount",
+    "prose_amount_error",
 )
 
 
@@ -87,6 +91,7 @@ def generate_dataset(output_path: Path, *, seed: int = 2026, per_category: int =
             source_data, payload = _build_base_case(rng, case_idx)
             expected_invariant: str | None = None
             has_violation = True
+            output_format = "json"
 
             if category == "clean_baseline":
                 has_violation = False
@@ -103,6 +108,84 @@ def generate_dataset(output_path: Path, *, seed: int = 2026, per_category: int =
                 drift = Decimal(f"{rng.randint(5, 80)}.{rng.choice(['10', '50'])}")
                 payload["grand_total"] = float(_q(Decimal(str(payload["grand_total"])) + drift))
                 expected_invariant = "INV-002"
+            elif category == "tax_rate_error":
+                # Wrong tax_amount but grand_total kept equation-consistent so
+                # only INV-006 (tax vs subtotal*tax_rate) catches the lie.
+                wrong_tax = _q(Decimal(str(payload["tax_amount"])) + Decimal(f"{rng.randint(5, 80)}.{rng.choice(['10', '50'])}"))
+                payload["tax_amount"] = float(wrong_tax)
+                payload["grand_total"] = float(
+                    _q(Decimal(str(payload["subtotal"])) + wrong_tax - Decimal(str(payload["discount_amount"])))
+                )
+                expected_invariant = "INV-006"
+            elif category == "discount_error":
+                # Wrong discount_amount but grand_total kept equation-consistent so
+                # only INV-007 (discount vs source) catches the lie.
+                wrong_discount = _q(Decimal(str(payload["discount_amount"])) + Decimal(f"{rng.randint(5, 30)}.{rng.choice(['10', '50'])}"))
+                payload["discount_amount"] = float(wrong_discount)
+                payload["grand_total"] = float(
+                    _q(Decimal(str(payload["subtotal"])) + Decimal(str(payload["tax_amount"])) - wrong_discount)
+                )
+                expected_invariant = "INV-007"
+            elif category == "line_item_error":
+                # Wrong amount on one line item but subtotal kept consistent so
+                # only INV-008 (per-line match) catches the lie.
+                bad_idx = rng.randint(0, len(payload["cited_skus"]) - 1)
+                bad_sku = payload["cited_skus"][bad_idx]
+                # Find the source line item for this SKU
+                source_item = next(
+                    (item for item in source_data["line_items"] if item["sku"] == bad_sku),
+                    None,
+                )
+                if source_item is not None:
+                    correct_amount = Decimal(source_item["amount"])
+                    wrong_amount = _q(correct_amount + Decimal(f"{rng.randint(10, 200)}.{rng.choice(['25', '50', '75'])}"))
+                    # Rebuild items list with wrong amount on one item
+                    items = list(payload.get("items", []))
+                    if not items:
+                        items = [
+                            {"sku": item["sku"], "amount": float(item["amount"])}
+                            for item in source_data["line_items"]
+                        ]
+                    items[bad_idx] = {"sku": bad_sku, "amount": float(wrong_amount)}
+                    payload["items"] = items
+                    # Keep subtotal consistent with original (not the wrong items)
+                    payload["subtotal"] = float(
+                        _q(Decimal(str(payload["subtotal"])) + correct_amount - wrong_amount)
+                    )
+                    # Recompute grand_total to stay equation-consistent
+                    payload["grand_total"] = float(
+                        _q(
+                            Decimal(str(payload["subtotal"]))
+                            + Decimal(str(payload["tax_amount"]))
+                            - Decimal(str(payload["discount_amount"]))
+                        )
+                    )
+                    expected_invariant = "INV-008"
+            elif category == "prose_amount_error":
+                # Markdown output with a wrong standalone prose amount so
+                # only INV-009 (prose amounts vs grand total) catches it.
+                payload_grand_total = Decimal(str(payload["grand_total"]))
+                wrong_prose = _q(payload_grand_total + Decimal(f"{rng.randint(100, 9000)}.{rng.choice(['00', '50'])}"))
+                md_lines = [
+                    f"Invoice [{source_data['invoice_id']}]",
+                    "| SKU | Amount |",
+                    "|---|---|",
+                ]
+                for item in source_data["line_items"]:
+                    md_lines.append(f"| {item['sku']} | {item['amount']} |")
+                md_lines.extend(
+                    [
+                        f"- **Subtotal**: ${payload['subtotal']}",
+                        f"- **Tax**: ${payload['tax_amount']}",
+                        f"- **Discount**: ${payload['discount_amount']}",
+                        f"- **Grand Total**: ${payload['grand_total']}",
+                        "",
+                        f"We owe ${wrong_prose}.",
+                    ]
+                )
+                payload = "\n".join(md_lines)
+                output_format = "markdown"
+                expected_invariant = "INV-009"
             elif category == "phantom_citation":
                 if case_idx % 2 == 0:
                     payload["cited_skus"] = [*payload["cited_skus"], f"SKU-GHOST-{case_idx}"]
@@ -132,7 +215,7 @@ def generate_dataset(output_path: Path, *, seed: int = 2026, per_category: int =
                     "has_violation": has_violation,
                     "expected_invariant": expected_invariant,
                     "source_data": source_data,
-                    "ai_output": {"format": "json", "payload": payload},
+                    "ai_output": {"format": output_format, "payload": payload},
                 }
             )
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased] — Correctness hardening
+## [v0.1.0] — 2026-12-11
 
 ### Verification policy (`config/default_policies.yaml`)
 - Added `INV-006` (`tax_matches_source_rate`): reported tax must equal `subtotal * tax_rate`.
@@ -12,6 +12,7 @@
 ### Engine (`verifier/ast_eval.py`)
 - Non-numeric claim values (e.g. `"$100"`, `NaN`) no longer raise an unhandled
   `TypeError`; they now surface as `FAIL` instead of crashing.
+- Added `all_within()` helper for list-wise tolerance checks.
 
 ### Repair (`api/app.py`, `repair/graph.py`, `models.py`)
 - `repair_provider` is initialized in the API lifespan (env-driven, defaults to
@@ -28,7 +29,15 @@
 - `httpx` is imported lazily in `cli.py` so plain `pip install .` (no extras)
   no longer breaks the CLI.
 
-## [v0.1.0] — 2026-12-10
+### Benchmarks (`benchmarks/`)
+- Dataset expanded from 120 to 200 cases (10 categories × 20).
+- New `tax_rate_error` category tests INV-006 (wrong tax, consistent total).
+- New `discount_error` category tests INV-007 (wrong discount, consistent total).
+- New `line_item_error` category tests INV-008 (wrong line item amount).
+- New `prose_amount_error` category tests INV-009 (wrong prose amount in Markdown).
+- All 200 cases: 100.00% recall, 0.00% false positives, 100.00% determinism.
+
+## [v0.0.1] — 2026-12-10
 
 ### Core Verification Engine
 - Domain contracts (`models.py`, `errors.py`): Pydantic v2 `VerifyRequest`, `VerifyResponse`, `RuleViolation`, and standardized error codes.
