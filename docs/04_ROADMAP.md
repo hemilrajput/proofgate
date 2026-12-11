@@ -90,7 +90,7 @@ flowchart LR
 ### Deliverables
 1. [x] **CLI Tool (`src/proofgate/cli.py`):** `proofgate verify`, `validate-policy`, and `inspect-receipt` with CI exit codes (`0` pass, `2` fail).
 2. [x] **TypeScript Client (`packages/ts-sdk/`):** Zero-dep `@proofgate/sdk` (`ProofGateClient`) with 409 lock-contention retry and Node test suite (`4 passed`).
-3. [x] **Synthetic Benchmark Generator (`benchmarks/`):** 120 deterministic synthetic audit cases (`dataset_v1.jsonl`, `seed=2026`), `100.00%` recall, `0.00%` false positives, `P95 = 1.177 ms` (`RESULTS.md`).
+3. [x] **Synthetic Benchmark Generator (`benchmarks/`):** 220 deterministic synthetic audit cases across 11 categories (`dataset_v1.jsonl`, `seed=2026`), `100.00%` recall, `0.00%` false positives, `100.00%` determinism (`RESULTS.md`).
 
 ### Definition of Done (Phase 4)
 - [x] Benchmark report reproducible via `python benchmarks/run_eval.py --output benchmarks/RESULTS.md --verify-thresholds`.

@@ -1,6 +1,6 @@
 # Phase 4 Playbook — TypeScript SDK, CLI & Synthetic Benchmarks
 
-**Goal:** Deliver a terminal CLI for Python/CI workflows, an official typed TypeScript client (`@proofgate/sdk`) for Node/Next.js/Laravel-TS stacks, and a reproducible 120-case synthetic benchmark proving ProofGate's accuracy, latency, and token savings.
+**Goal:** Deliver a terminal CLI for Python/CI workflows, an official typed TypeScript client (`@proofgate/sdk`) for Node/Next.js/Laravel-TS stacks, and a reproducible synthetic benchmark proving ProofGate's accuracy, latency, and token savings.
 
 **Prerequisites:** Phase 3 complete. Reference [07_BENCHMARKS_AND_DEMO.md](../07_BENCHMARKS_AND_DEMO.md).
 
@@ -23,7 +23,7 @@ proofgate/
 │       └── tests/
 │           └── client.test.ts           # Vitest / Node native test runner with mocked fetch
 └── benchmarks/
-    ├── generate_dataset.py              # Deterministic seeded generator -> dataset_v1.jsonl (120 cases)
+    ├── generate_dataset.py              # Deterministic seeded generator -> dataset_v1.jsonl
     ├── dataset_v1.jsonl                 # Committed synthetic eval dataset (20 cases x 6 categories)
     ├── run_eval.py                      # Evaluates ProofGate + optional LLM-as-a-Judge baseline
     └── RESULTS.md                       # Reproducible output table (Catch Rate, FP%, P95 ms, Token Savings)
@@ -56,7 +56,7 @@ Per [07_BENCHMARKS_AND_DEMO.md](../07_BENCHMARKS_AND_DEMO.md), generate `120` de
 6. `20` Negative / Impossible Amount (`FAIL INV-003`)
 
 `benchmarks/run_eval.py` must:
-- Run **ProofGate offline** across all 120 cases and emit `Recall`, `False Positive Rate`, `P50/P95 Latency (ms)`, and `Determinism (repeatability)`.
+- Run **ProofGate offline** across all cases and emit `Recall`, `False Positive Rate`, `P50/P95 Latency (ms)`, and `Determinism (repeatability)`.
 - Support an optional `--judge-provider` flag (OpenAI/Anthropic/Gemini/Ollama) to benchmark **LLM-as-a-Judge** side-by-side when the user provides an API key, saving real measured comparisons into `benchmarks/RESULTS.md` (never fabricate unmeasured numbers!).
 
 ---

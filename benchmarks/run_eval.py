@@ -186,7 +186,7 @@ def render_markdown(metrics: dict[str, Any], judge_metrics: dict[str, Any] | Non
     lines = [
         "# ProofGate Benchmark Results (`dataset_v1`)",
         "",
-        "Measured offline on the deterministic 120-case synthetic dataset (`seed=2026`).",
+        f"Measured offline on the deterministic {metrics['total_cases']}-case synthetic dataset (`seed=2026`).",
         "",
         "## Summary Metrics",
         "",

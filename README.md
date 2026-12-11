@@ -45,7 +45,7 @@ proofgate/
 │   ├── dependabot.yml                    # Weekly pip, npm, and GitHub Actions dependency updates
 │   ├── PULL_REQUEST_TEMPLATE.md          # Verification, security & clean-room PR checklist
 │   └── ISSUE_TEMPLATE/                   # Structured bug report & feature request templates
-├── benchmarks/                           # 120-case synthetic dataset, eval runner & results
+├── benchmarks/                           # 220-case synthetic dataset, eval runner & results
 ├── config/
 │   └── default_policies.yaml             # Declarative verification invariants & tolerances
 ├── docs/                                 # Architecture, specs, ledger DDL, security & phase playbooks
@@ -300,7 +300,7 @@ assert resp.status == VerificationStatus.PASS
 - [Build Roadmap](docs/04_ROADMAP.md) — Milestone plan from core engine through CI & release.
 - [Data Model & Ledger](docs/05_DATA_MODEL_AND_LEDGER.md) — PostgreSQL DDL, Redis `NX PX` + Lua mutex, and SHA-256 receipts.
 - [Security & Boundaries](docs/06_SECURITY_AND_BOUNDARIES.md) — Zero-`eval()` AST sandbox, PII redaction, and clean-room IP boundaries.
-- [Benchmarks & Demo](docs/07_BENCHMARKS_AND_DEMO.md) — 120-case synthetic dataset methodology and launch evaluation.
+- [Benchmarks & Demo](docs/07_BENCHMARKS_AND_DEMO.md) — 220-case synthetic dataset methodology and launch evaluation.
 - [Coding Standards](docs/CODING_STANDARDS.md) — Typing, docstrings, error handling, security, and testing rules.
 - [Phase Playbooks](docs/phases/README.md) — Milestone-by-milestone engineering blueprints.
 

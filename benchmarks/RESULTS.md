@@ -1,6 +1,6 @@
 # ProofGate Benchmark Results (`dataset_v1`)
 
-Measured offline on the deterministic 120-case synthetic dataset (`seed=2026`).
+Measured offline on the deterministic 220-case synthetic dataset (`seed=2026`).
 
 ## Summary Metrics
 
@@ -10,9 +10,9 @@ Measured offline on the deterministic 120-case synthetic dataset (`seed=2026`).
 | Scoped Hallucination Recall | 100.00% (180/180) |
 | Clean Baseline False Positives | 0.00% (0/40) |
 | Determinism (2-run identical receipts) | 100.00% |
-| Mean Latency | 1.021 ms |
-| P50 Latency | 0.768 ms |
-| P95 Latency | 2.352 ms |
+| Mean Latency | 0.919 ms |
+| P50 Latency | 0.767 ms |
+| P95 Latency | 1.532 ms |
 
 ## Category Breakdown
 

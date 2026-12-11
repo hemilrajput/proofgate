@@ -45,7 +45,7 @@ To enforce reviewability and deterministic CI quality gates before code lands on
 
 - **Protected `main` Branch:** Direct pushes and force-pushes are blocked; changes require a Pull Request with `@hemilrajput` (`CODEOWNERS`) review.
 - **Required Passing Status Checks (Strict Up-to-Date):**
-  - `Python 3.11`, `Python 3.12`, `Python 3.13` (`ruff` lint + 58 unit/security tests + 120-case benchmark threshold check)
+  - `Python 3.11`, `Python 3.12`, `Python 3.13` (`ruff` lint + 101 unit/security tests + 220-case benchmark threshold check)
   - `TypeScript SDK (Node 20)`, `TypeScript SDK (Node 22)` (typecheck + Node tests + build)
   - `Integration (Docker)` (PostgreSQL 16 + Redis 7 live concurrency tests)
 - **Dependency & Security Hygiene:** Weekly Dependabot scans (`pip`, `npm`, `github-actions`) and private security reporting via `SECURITY.md` and GitHub Security Advisories.
