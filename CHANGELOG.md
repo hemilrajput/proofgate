@@ -1,5 +1,43 @@
 # Changelog
 
+## [v0.3.0] — 2026-12-11
+
+Stability release: every change below is a measured correctness or robustness
+fix, each covered by a regression test. 107 unit tests, 220-case benchmark at
+100.00% recall / 0.00% false positives / 100.00% determinism, 6/6 CI jobs green.
+
+### Correctness
+- **Policy packs:** `numeric_tolerances` used wrong field names (`currency_abs`/`pct_abs`) and were silently ignored — every pack ran with defaults (clinical dosage declared `0.001`, actually used `0.01`). Fixed in all 5 packs; regression test asserts declared tolerances reach the loaded policy.
+- **Policy packs:** `inventory_reconciliation` GROUNDING_REF used nonexistent `claim_path`/`source_path` fields; replaced with `target_fields`.
+- **Evaluator:** `within()` / `all_within()` return `False` for `None`/non-numeric values instead of raising `InvalidOperation`.
+- **Fact graph:** `to_decimal()` normalizes comma-grouped thousands (`"1,234.56"` → `Decimal("1234.56")`).
+- **Extractor:** backticked field names (`` `grand_total` ``) are no longer treated as entity citations, while `` `SKU-205` `` still is; underscored KV labels (`` `tax_amount` ``) map to their claim key.
+- **Extractor:** multiple Markdown tables merge into `claims.items` instead of the last table overwriting the line-items table.
+- **Extractor:** unrecognized KV labels (`Total: $420.50`) still contribute currency amounts to `prose_amounts` for INV-009.
+
+### Concurrency & Ledger
+- Repair requests acquire the Redis mutex with a `120 s` TTL (default `15 s` is shorter than a slow LLM round-trip, which could admit a duplicate worker mid-repair).
+- REPAIRED receipts are cached under both the receipt key and the original request key (Postgres stores under the repaired key).
+- `save_receipt()` skips idempotent replays: `ON CONFLICT DO NOTHING` previously still inserted violation rows against a fresh `run_id`, aborting the transaction on the foreign key.
+- `audit_runs` gains an `ed25519_signature` column (additive `ALTER` for existing ledgers); signed receipts survive ledger replay.
+- Corrupted Redis cache entries are treated as cache misses instead of failing the request.
+
+### API & CLI
+- `/v1/verify` rejects oversized payloads on the declared `Content-Length` before buffering the body; invalid headers return `400`.
+- `/v1/policies/validate` no longer requires Redis/Postgres (pure validation).
+- Ed25519 signing key is validated at startup (fail fast on malformed PEM; a configured-but-unreadable key file is a hard error).
+- CLI: `verify-receipt`, `explain`, and `list-packs` report missing/malformed files, invalid packs, and bad public keys as clean exit-code-1 errors instead of tracebacks.
+
+### Repair
+- The LLM prompt now includes `claim_path`, claimed value, expected value, and message per failing node (previously only the invariant ID); AI-controlled values are truncated to bound prompt size and injection surface. Re-verification remains the sole authority.
+
+### TypeScript SDK
+- `VerifyResponse` types synced with the Python contract (`ed25519_signature`, `coverage`, `repair_lineage`, `repaired_output`); `RepairConfig` gains `max_tokens` and `failure_mode`; new `ExtractionCoverage`, `RepairAttemptRecord`, `RepairLineage` exports.
+
+### Benchmarks & Docs
+- Dataset expanded to 220 cases across 11 categories (adds `tax_rate_error`, `discount_error`, `line_item_error`, `prose_amount_error`, `clean_markdown`).
+- `run_eval.py` renders the dataset size dynamically; case counts and category lists synced across README, roadmap, and benchmark docs.
+
 ## [v0.2.0] — 2026-12-11
 
 ### Verification policy (`config/default_policies.yaml`)

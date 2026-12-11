@@ -153,7 +153,7 @@ async def lifespan(_app: FastAPI):
             await _redis_client.close()
 
 
-app = FastAPI(title="ProofGate", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="ProofGate", version="0.3.0", lifespan=lifespan)
 
 
 def _require_services() -> None:

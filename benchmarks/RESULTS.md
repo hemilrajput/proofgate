@@ -10,9 +10,9 @@ Measured offline on the deterministic 220-case synthetic dataset (`seed=2026`).
 | Scoped Hallucination Recall | 100.00% (180/180) |
 | Clean Baseline False Positives | 0.00% (0/40) |
 | Determinism (2-run identical receipts) | 100.00% |
-| Mean Latency | 1.256 ms |
-| P50 Latency | 1.178 ms |
-| P95 Latency | 2.198 ms |
+| Mean Latency | 1.051 ms |
+| P50 Latency | 0.995 ms |
+| P95 Latency | 1.941 ms |
 
 ## Category Breakdown
 
