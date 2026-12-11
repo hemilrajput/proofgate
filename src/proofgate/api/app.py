@@ -41,7 +41,7 @@ from proofgate.crypto import sign_receipt_ed25519
 from proofgate.errors import VerificationEvaluationError
 from proofgate.graph.builder import canonical_json, sha256_hex
 from proofgate.ledger.postgres import PostgresLedger, PsycopgConnectionAdapter, normalize_pg_dsn
-from proofgate.ledger.redis_lock import RedisCoordinator
+from proofgate.ledger.redis_lock import LOCK_TTL_MS, RedisCoordinator
 from proofgate.models import VerificationStatus
 from proofgate.repair.provider import (
     AnthropicProvider,
@@ -54,6 +54,10 @@ from proofgate.repair.provider import (
 
 POLICY_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 IDEMPOTENCY_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# Lock TTL for repair-enabled requests: LLM round-trips can exceed the
+# default 15s mutex TTL, and an expired lock would let a duplicate worker in.
+REPAIR_LOCK_TTL_MS = 120_000
 
 # --- module-level service handles (populated in lifespan) -------------------
 
@@ -241,9 +245,14 @@ async def verify_endpoint(request: Request) -> JSONResponse:
         await redis_coordinator.set_cached_receipt(idempotency_key, existing)  # type: ignore[union-attr]
         return JSONResponse(content=json.loads(existing.model_dump_json()))
 
-    # 8. Acquire Redis distributed mutex.
+    # 8. Acquire Redis distributed mutex. Repair requests call an LLM and can
+    #    easily outlive the default 15s lock TTL, so use a longer TTL there;
+    #    the Lua compare-and-delete release keeps a longer TTL safe.
     worker_id = str(uuid.uuid4())
-    acquired = await redis_coordinator.acquire_lock(idempotency_key, worker_id)  # type: ignore[union-attr]
+    lock_ttl_ms = REPAIR_LOCK_TTL_MS if verify_req.repair.enabled else LOCK_TTL_MS
+    acquired = await redis_coordinator.acquire_lock(  # type: ignore[union-attr]
+        idempotency_key, worker_id, ttl_ms=lock_ttl_ms
+    )
     if not acquired:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,

@@ -112,7 +112,7 @@ async def test_phantom_citation_introduced_by_repair_is_caught_on_reverify():
 
 @pytest.mark.asyncio
 async def test_api_verify_with_repair_persists_repaired_flag_and_receipt():
-    _, _, pg_conn, _ = _setup_app_context()
+    _, _, pg_conn, redis_client = _setup_app_context()
     original_provider = getattr(app_module, "repair_provider", None)
     app_module.repair_provider = FakeRepairProvider(
         patch={"grand_total": 110.00, "cited_skus": ["SKU-101"]}
@@ -147,8 +147,14 @@ async def test_api_verify_with_repair_persists_repaired_flag_and_receipt():
         assert resp.status_code == 200
         data = json.loads(resp.body)
         assert data["status"] == "REPAIRED"
+        assert data["repaired_output"] is not None
         assert len(pg_conn.violations) == 1
         assert pg_conn.violations[0]["repaired"] is True
+
+        # Repair requests hold the mutex with the extended TTL so a slow LLM
+        # round-trip cannot let a duplicate worker in mid-repair.
+        lock_set = next(c for c in redis_client.set_calls if c[0].startswith("pg:lock:"))
+        assert lock_set[2]["px"] == app_module.REPAIR_LOCK_TTL_MS
 
         receipt = await app_module.get_receipt(data["idempotency_key"])
         assert receipt.status_code == 200
