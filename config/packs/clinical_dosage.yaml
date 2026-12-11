@@ -1,9 +1,8 @@
-policy_id: "clinical_dosage"
 policy_name: "Clinical Dosage Safety Verification"
 policy_version: "1.0"
 numeric_tolerances:
-  currency_abs: 0.001
-  pct_abs: 0.001
+  currency_abs_tolerance: 0.001
+  percentage_abs_tolerance: 0.001
 
 invariants:
   - id: "MED-001"

@@ -14,6 +14,17 @@ def test_list_packs_cli_succeeds():
     assert cli_main(["list-packs", "--packs-dir", str(PACKS_DIR), "--json"]) == 0
 
 
+def test_pack_tolerances_are_not_silently_ignored():
+    """Declared numeric_tolerances in every pack must reach the loaded policy."""
+    from proofgate.models import NumericTolerances
+
+    defaults = NumericTolerances()
+    for path in sorted(PACKS_DIR.glob("*.yaml")):
+        policy = load_policy(path)
+        # Each pack declares at least one non-default tolerance.
+        assert policy.numeric_tolerances != defaults, f"{path.name} tolerances were ignored"
+
+
 def test_sql_analytics_pack_pass_and_fail():
     policy = load_policy(PACKS_DIR / "sql_analytics.yaml")
     source = {"row_count": 42, "total_revenue": "12500.50", "tables": ["orders", "customers"]}

@@ -1,9 +1,8 @@
-policy_id: "sql_analytics"
 policy_name: "SQL Analytics Summary Verification"
 policy_version: "1.0"
 numeric_tolerances:
-  currency_abs: 0.01
-  pct_abs: 0.005
+  currency_abs_tolerance: 0.01
+  percentage_abs_tolerance: 0.005
 
 invariants:
   - id: "SQL-001"
