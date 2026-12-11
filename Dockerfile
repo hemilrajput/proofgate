@@ -25,10 +25,11 @@ COPY pyproject.toml ./pyproject.toml
 COPY src ./src
 COPY config ./config
 
-# Install the package + runtime extras into an isolated prefix.
-RUN pip install --no-deps -e . \
-    && pip install --prefix /install \
-        fastapi uvicorn[standard] redis psycopg[binary] httpx pyyaml
+# Install the proofgate package + runtime deps into an isolated prefix so the
+# runtime image has proofgate on PYTHONPATH (/install/lib/python3.12/site-packages).
+RUN pip install --prefix /install \
+    . \
+    fastapi uvicorn[standard] redis psycopg[binary] httpx pyyaml
 
 # ---------------------------------------------------------------- #
 FROM python:3.12-slim AS runtime

@@ -10,6 +10,7 @@ Endpoints (see technical specification section 5):
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -24,6 +25,7 @@ from psycopg import AsyncConnection
 from proofgate import (
     AIOutputInput,
     ErrorCode,
+    FakeRepairProvider,
     PolicySecurityError,
     PolicySyntaxError,
     RepairConfig,
@@ -36,11 +38,17 @@ from proofgate import (
 )
 from proofgate.api.settings import Settings
 from proofgate.errors import VerificationEvaluationError
+from proofgate.crypto import sign_receipt_ed25519
 from proofgate.graph.builder import canonical_json, sha256_hex
 from proofgate.ledger.postgres import PostgresLedger, PsycopgConnectionAdapter, normalize_pg_dsn
 from proofgate.ledger.redis_lock import RedisCoordinator
 from proofgate.models import VerificationStatus
-from proofgate.repair.provider import LLMProvider
+from proofgate.repair.provider import (
+    AnthropicProvider,
+    GeminiProvider,
+    LLMProvider,
+    OpenAICompatibleProvider,
+)
 
 # --- security constants -----------------------------------------------------
 
@@ -53,8 +61,60 @@ settings: Settings | None = None
 redis_coordinator: RedisCoordinator | None = None
 postgres_ledger: PostgresLedger | None = None
 repair_provider: LLMProvider | None = None
+signing_private_key_pem: bytes | None = None
 _redis_client: Any = None
 _pg_conn: Any = None
+
+
+def _build_repair_provider() -> LLMProvider:
+    """Build the LLM repair provider from environment variables.
+
+    Defaults to ``FakeRepairProvider`` so repair works end-to-end without any
+    API keys; set ``REPAIR_PROVIDER=openai|anthropic|gemini`` to use a real
+    vendor (credential read from the matching ``*_API_KEY`` env var).
+    """
+    provider_name = os.getenv("REPAIR_PROVIDER", "fake").lower()
+    if provider_name == "fake":
+        return FakeRepairProvider()
+    if provider_name == "openai":
+        return OpenAICompatibleProvider(
+            api_key=os.getenv("OPENAI_API_KEY"),
+            base_url=os.getenv("OPENAI_BASE_URL"),
+            model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+        )
+    if provider_name == "anthropic":
+        return AnthropicProvider(
+            api_key=os.getenv("ANTHROPIC_API_KEY"),
+            model=os.getenv("ANTHROPIC_MODEL", "claude-3-haiku-20240307"),
+        )
+    if provider_name == "gemini":
+        return GeminiProvider(
+            api_key=os.getenv("GEMINI_API_KEY"),
+            model=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
+        )
+    # Unknown provider name: degrade to the fake provider rather than 503ing
+    # every repair request; callers can still opt into FAIL_CLOSED behaviour.
+    return FakeRepairProvider()
+
+
+def _load_signing_key() -> bytes | None:
+    """Load the Ed25519 signing private key from the environment.
+
+    Reads ``PG_SIGNING_PRIVATE_KEY_PEM`` (raw PEM bytes) or
+    ``PG_SIGNING_PRIVATE_KEY_PATH`` (path to a PEM file). Returns ``None`` when
+    neither is configured, in which case receipts carry only the unkeyed
+    SHA-256 ``receipt_signature``.
+    """
+    pem = os.getenv("PG_SIGNING_PRIVATE_KEY_PEM")
+    if pem:
+        return pem.encode("utf-8")
+    path = os.getenv("PG_SIGNING_PRIVATE_KEY_PATH")
+    if path:
+        try:
+            return Path(path).read_bytes()
+        except OSError:
+            return None
+    return None
 
 
 def _resolve_migration_path() -> Path:
@@ -65,7 +125,7 @@ def _resolve_migration_path() -> Path:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global settings, redis_coordinator, postgres_ledger, _redis_client, _pg_conn
+    global settings, redis_coordinator, postgres_ledger, repair_provider, _redis_client, _pg_conn
     settings = Settings.from_env()
 
     _redis_client = redis_async.from_url(settings.redis_url, decode_responses=True)
@@ -75,6 +135,9 @@ async def lifespan(_app: FastAPI):
     _pg_conn = await AsyncConnection.connect(normalize_pg_dsn(settings.database_url), autocommit=True)
     postgres_ledger = PostgresLedger(PsycopgConnectionAdapter(_pg_conn), migration_sql=migration_sql)
     await postgres_ledger.ensure_schema()
+
+    repair_provider = _build_repair_provider()
+    signing_private_key_pem = _load_signing_key()  # type: ignore[assignment]
 
     try:
         yield
@@ -184,17 +247,24 @@ async def verify_endpoint(request: Request) -> JSONResponse:
         repair_attempts = 0
         initial_violations = None
         if verify_req.repair.enabled:
-            if repair_provider is None:
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Surgical repair requested but no LLM provider is configured",
-                )
             repair_graph = SurgicalRepairGraph(verify_req, policy, repair_provider)
             resp = await repair_graph.run()
             repair_attempts = repair_graph.attempts
             initial_violations = repair_graph.initial_violations
         else:
             resp = verify(verify_req, policy)
+
+        # 9b. Sign the receipt with Ed25519 when a signing key is configured,
+        #     so the receipt carries a keyed signature (not just the unkeyed
+        #     SHA-256 receipt_signature anyone can recompute).
+        if signing_private_key_pem is not None:
+            resp = resp.model_copy(
+                update={
+                    "ed25519_signature": sign_receipt_ed25519(
+                        resp, signing_private_key_pem
+                    )
+                }
+            )
 
         # 10. Write-before-deliver: persist to PostgreSQL BEFORE emitting PASS/FAIL/REPAIRED.
         await postgres_ledger.save_receipt(  # type: ignore[union-attr]

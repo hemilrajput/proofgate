@@ -36,6 +36,7 @@ def test_cli_verify_json_pass_and_fail_exit_codes(tmp_path: Path, capsys) -> Non
             {
                 "invoice_id": "INV-10",
                 "line_items": [{"sku": "SKU-1", "amount": "100.00"}],
+                "tax_rate": "0.10",
                 "discount_amount": "0.00",
             }
         ),
@@ -86,7 +87,14 @@ def test_cli_verify_json_pass_and_fail_exit_codes(tmp_path: Path, capsys) -> Non
 def test_cli_verify_markdown_and_inspect_receipt_validation(tmp_path: Path, capsys, monkeypatch) -> None:
     src = tmp_path / "source.json"
     src.write_text(
-        json.dumps({"invoice_id": "INV-10", "line_items": [{"sku": "SKU-1", "amount": "50.00"}]}),
+        json.dumps(
+            {
+                "invoice_id": "INV-10",
+                "line_items": [{"sku": "SKU-1", "amount": "50.00"}],
+                "tax_rate": "0.10",
+                "discount_amount": "0.00",
+            }
+        ),
         encoding="utf-8",
     )
     md = tmp_path / "report.md"

@@ -264,6 +264,7 @@ class SurgicalRepairGraph:
                     "status": VerificationStatus.REPAIRED,
                     "receipt_signature": sig,
                     "repair_lineage": self._build_lineage(candidate_payload),
+                    "repaired_output": candidate_payload,
                 }
             )
             self._state.status = VerificationStatus.REPAIRED
@@ -272,17 +273,32 @@ class SurgicalRepairGraph:
 
         self._state.best_response = candidate_resp
 
+    @staticmethod
+    def _normalize_claim_key(key: str) -> str:
+        """Normalize a claim_path key (e.g. ``$.grand_total``) to a field name (``grand_total``)."""
+        if not isinstance(key, str):
+            return key
+        if key.startswith("$."):
+            return key[2:]
+        if key.startswith("$"):
+            return key[1:]
+        return key
+
     def _merge_patch(
         self,
         current: Any,
         patch: dict[str, Any] | str,
     ) -> Any:
-        """Merge only patched fields back; preserve passing sections."""
+        """Merge only patched fields back; preserve passing sections.
+
+        Patches may be keyed by claim_path (``$.grand_total``) or by plain
+        field name (``grand_total``); both are accepted.
+        """
         ai = current
         if ai.format == "json" and isinstance(ai.payload, dict) and isinstance(patch, dict):
             merged = dict(ai.payload)
             for key, value in patch.items():
-                merged[key] = value
+                merged[self._normalize_claim_key(key)] = value
             return type(ai)(format="json", payload=merged)
         # Markdown or full-string patch: replace payload wholesale.
         if isinstance(patch, str):

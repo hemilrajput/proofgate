@@ -46,3 +46,15 @@ invariants:
     tolerance: 0.05
     when_present: true
     severity: "WARNING"
+
+  - id: "INV-006"
+    name: "tax_matches_source_rate"
+    description: "Reported tax must equal source subtotal times source tax rate."
+    expr: "within(claim.tax_amount, claim.subtotal * source.tax_rate, 0.01)"
+    severity: "BLOCKING"
+
+  - id: "INV-007"
+    name: "discount_matches_source"
+    description: "Reported discount must equal the source discount amount."
+    expr: "within(claim.discount_amount, source.discount_amount, 0.01)"
+    severity: "BLOCKING"

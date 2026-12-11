@@ -271,8 +271,13 @@ class SafeASTEvaluator:
             left = cls._eval_node(node.left, env)
             for op, comp_node in zip(node.ops, node.comparators, strict=True):
                 right = cls._eval_node(comp_node, env)
-                if not COMPARE_OPS[type(op)](left, right):
-                    return False
+                try:
+                    if not COMPARE_OPS[type(op)](left, right):
+                        return False
+                except (TypeError, InvalidOperation) as exc:
+                    raise VerificationEvaluationError(
+                        f"Invalid comparison operands: {exc}"
+                    ) from exc
                 left = right
             return True
 

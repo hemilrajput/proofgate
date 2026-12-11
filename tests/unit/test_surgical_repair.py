@@ -125,6 +125,7 @@ async def test_api_verify_with_repair_persists_repaired_flag_and_receipt():
                 "source_data": {
                     "invoice_id": "INV-1",
                     "line_items": [{"sku": "SKU-101", "amount": "100.00"}],
+                    "tax_rate": "0.10",
                     "discount_amount": "0.00",
                 },
                 "ai_output": {

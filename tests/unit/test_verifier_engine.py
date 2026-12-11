@@ -59,7 +59,7 @@ def test_clean_audit_passes_with_deterministic_receipt() -> None:
     assert resp1.status == VerificationStatus.PASS
     assert resp1.summary.blocking_failures == 0
     assert resp1.summary.warnings == 0
-    assert resp1.summary.total_rules_checked == 4
+    assert resp1.summary.total_rules_checked == 6
     assert resp1.violations == []
     assert resp1.idempotency_key == resp2.idempotency_key
 

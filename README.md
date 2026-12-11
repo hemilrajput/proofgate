@@ -6,7 +6,7 @@
 
 **Deterministic AI Output Verification & Audit Proof Engine**
 
-ProofGate sits between any LLM (Claude, OpenAI, local models) and your production database or users. Instead of trusting "LLM-as-a-Judge" heuristics, ProofGate extracts structured claims from AI outputs and verifies every number, calculation, citation, and invariant deterministically against your ground-truth source data—producing a cryptographically hashed **Audit Proof Receipt** and surgically repairing only failed sections.
+ProofGate sits between any LLM (Claude, OpenAI, local models) and your production database or users. Instead of trusting "LLM-as-a-Judge" heuristics, ProofGate extracts structured claims from AI outputs and verifies key financial figures, calculations, citations, and invariants deterministically against your ground-truth source data—producing a cryptographically hashed **Audit Proof Receipt** and surgically repairing only failed sections.
 
 ---
 

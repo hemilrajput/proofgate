@@ -114,6 +114,7 @@ class VerifyResponse(BaseModel):
     violations: list[RuleViolation] = Field(default_factory=list)
     coverage: ExtractionCoverage | None = None
     repair_lineage: RepairLineage | None = None
+    repaired_output: Any | None = None
     latency_ms: float
     verified_at: datetime
 

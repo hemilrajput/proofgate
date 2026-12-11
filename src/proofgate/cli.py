@@ -10,8 +10,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from proofgate.errors import PolicySecurityError, PolicySyntaxError
 from proofgate.models import AIOutputInput, VerificationStatus, VerifyRequest
 from proofgate.verifier.engine import verify
@@ -104,6 +102,10 @@ def _cmd_validate_policy(args: argparse.Namespace) -> int:
 
 
 def _cmd_inspect_receipt(args: argparse.Namespace) -> int:
+    # httpx lives in the ``repair`` extra; import lazily so plain
+    # ``pip install .`` (without extras) doesn't break the CLI.
+    import httpx  # noqa: PLC0415
+
     if not IDEMPOTENCY_HEX_RE.match(args.idempotency_key):
         print("ERROR: idempotency_key must be a 64-char lowercase hex SHA-256 digest", file=sys.stderr)
         return 1

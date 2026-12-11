@@ -108,3 +108,11 @@ flowchart LR
 2. [x] **10-Second Interactive Demo (`examples/catch_and_heal_demo.py`):** Offline runnable demo showing a deliberate LLM math lie + phantom SKU caught, diffed, and surgically repaired (`REPAIRED`).
 3. [x] **Launch Documentation (`README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`):** Verified benchmark table, multi-interface quickstarts, and clean contributor guide.
 4. [x] **Repository Governance & Branch Protection:** `SECURITY.md`, `.github/CODEOWNERS`, PR/issue templates, Dependabot, and `main` protection rules requiring all 6 CI checks.
+
+### Correctness hardening (validated post-launch)
+- [x] Added `INV-006` / `INV-007` invariants (tax vs `subtotal * tax_rate`, discount vs source) so invented tax/discount values fail.
+- [x] Non-numeric claim amounts (`"$100"`, `NaN`) return `FAIL` instead of raising.
+- [x] API `repair_provider` initialized (no more `503`); repair patch keys normalized; `repaired_output` added to `VerifyResponse`.
+- [x] Ed25519 receipt signing wired into the API (`ed25519_signature`).
+- [x] `Dockerfile` installs `proofgate` on the runtime Python path; `httpx` imported lazily in the CLI.
+- [x] Benchmark re-verified: 100% recall, 0% false positives, 100% determinism.

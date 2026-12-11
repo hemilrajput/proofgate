@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased] — Correctness hardening
+
+### Verification policy (`config/default_policies.yaml`)
+- Added `INV-006` (`tax_matches_source_rate`): reported tax must equal `subtotal * tax_rate`.
+- Added `INV-007` (`discount_matches_source`): reported discount must equal `source.discount_amount`.
+- Fake tax/discount values that were previously self-consistent now correctly fail.
+
+### Engine (`verifier/ast_eval.py`)
+- Non-numeric claim values (e.g. `"$100"`, `NaN`) no longer raise an unhandled
+  `TypeError`; they now surface as `FAIL` instead of crashing.
+
+### Repair (`api/app.py`, `repair/graph.py`, `models.py`)
+- `repair_provider` is initialized in the API lifespan (env-driven, defaults to
+  `FakeRepairProvider` so repair works without API keys; no more `503`).
+- `_merge_patch` now accepts claim_path keys (`$.grand_total`) as well as plain
+  field names (`grand_total`).
+- `VerifyResponse` gains a `repaired_output` field carrying the final repaired payload.
+- Ed25519 receipt signing is wired into the API (`PG_SIGNING_PRIVATE_KEY_PEM` /
+  `PG_SIGNING_PRIVATE_KEY_PATH`), populating `ed25519_signature`.
+
+### Packaging (`Dockerfile`, `cli.py`)
+- `Dockerfile` now installs the `proofgate` package into the runtime `/install`
+  prefix (fixes `ModuleNotFoundError`).
+- `httpx` is imported lazily in `cli.py` so plain `pip install .` (no extras)
+  no longer breaks the CLI.
+
 ## [v0.1.0] — 2026-12-10
 
 ### Core Verification Engine
