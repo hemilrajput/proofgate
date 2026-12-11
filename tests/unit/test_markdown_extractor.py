@@ -59,6 +59,14 @@ def test_extracts_inline_citations():
     assert "SKU-205" in claims["cited_entities"]
 
 
+def test_backticked_field_names_are_not_citations():
+    """`grand_total` is a field name, not an entity citation."""
+    claims = _extract("- `subtotal`: $100.00\n- `grand_total`: $110.00")
+    assert "cited_entities" not in claims
+    assert claims["subtotal"] == Decimal("100.00")
+    assert claims["grand_total"] == Decimal("110.00")
+
+
 def test_extracts_percent_variance():
     claims = _extract("Reported variance pct: +15.2%\nGrowth: -12.4%")
     assert claims["reported_variance_pct"] == Decimal("15.2")

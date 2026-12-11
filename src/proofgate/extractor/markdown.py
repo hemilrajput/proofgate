@@ -183,6 +183,8 @@ class MarkdownClaimExtractor:
 
     def _normalize_label(self, raw_label: str) -> str | None:
         cleaned = raw_label.strip("*_` ").strip().lower()
+        # Treat underscores as spaces so `tax_amount` maps to "tax amount".
+        cleaned = cleaned.replace("_", " ")
         cleaned = re.sub(r"\s+", " ", cleaned)
         return self._LABEL_MAP.get(cleaned)
 
@@ -240,12 +242,22 @@ class MarkdownClaimExtractor:
         found: list[str] = []
         seen: set[str] = set()
 
-        for pattern in (self._BRACKET_CITATION, self._BACKTICK_CITATION):
-            for match in pattern.finditer(text):
-                entity = match.group(1).strip()
-                if entity and entity not in seen:
-                    seen.add(entity)
-                    found.append(entity)
+        # Bracket citations [ID:...] are explicit and always count.
+        for match in self._BRACKET_CITATION.finditer(text):
+            entity = match.group(1).strip()
+            if entity and entity not in seen:
+                seen.add(entity)
+                found.append(entity)
+
+        # Backtick spans are a heuristic: only count them when they look like
+        # an entity ID (SKU-205, INV-2026-0042), never arbitrary field names
+        # like `grand_total` -- otherwise every backticked field name would
+        # become a phantom citation.
+        for match in self._BACKTICK_CITATION.finditer(text):
+            entity = match.group(1).strip()
+            if entity and entity not in seen and self._ENTITY_ID.fullmatch(entity):
+                seen.add(entity)
+                found.append(entity)
 
         # Standalone entity IDs (e.g. INV-2026-0042) not already captured.
         for match in self._ENTITY_ID.finditer(text):
