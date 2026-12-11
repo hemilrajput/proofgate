@@ -96,6 +96,27 @@ class OpenAICompatibleProvider:
         )
 
     @staticmethod
+    def _describe_violation(node: Any) -> str:
+        """Render one violation as a bounded, actionable prompt line.
+
+        Values are truncated so AI-generated content cannot balloon the
+        prompt or smuggle long instructions past the payload boundary.
+        """
+        invariant = getattr(node, "invariant_id", None) or str(node)
+        path = getattr(node, "claim_path", "")
+        claimed = getattr(node, "claimed_value", None)
+        expected = getattr(node, "expected_value", None)
+        message = getattr(node, "message", "")
+        parts = [f"invariant={invariant}", f"claim_path={path}"]
+        if claimed is not None:
+            parts.append(f"claimed={str(claimed)[:120]}")
+        if expected is not None:
+            parts.append(f"expected={str(expected)[:120]}")
+        if message:
+            parts.append(f"message={str(message)[:200]}")
+        return "- " + ", ".join(parts)
+
+    @staticmethod
     def _build_prompt(
         broken_nodes: list[Any],
         ground_truth_slice: dict[str, Any],
@@ -109,11 +130,14 @@ class OpenAICompatibleProvider:
             if isinstance(current_payload, str)
             else json.dumps(current_payload, indent=2)
         )
+        node_lines = "\n".join(
+            OpenAICompatibleProvider._describe_violation(n) for n in broken_nodes
+        )
         return (
             "You are a surgical repair assistant. Fix ONLY the failing fields below.\n"
             "Return valid JSON patches keyed by claim_path. Do not invent fields.\n"
             f"Ground truth slice: {ground_truth_slice}\n"
-            f"Failing nodes: {[getattr(n, 'invariant_id', str(n)) for n in broken_nodes]}\n"
+            f"Failing nodes:\n{node_lines}\n"
             f"Current payload (bounded): <<PAYLOAD>>\n{payload_repr}\n<<PAYLOAD>>\n"
             f"Output format: {output_format}"
         )

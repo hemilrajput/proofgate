@@ -17,6 +17,8 @@ receipt_signature = sha256(
 )
 ```
 
+`receipt_signature` is an unkeyed digest (anyone can recompute it), so it proves integrity, not authenticity. When an Ed25519 signing key is configured (`PG_SIGNING_PRIVATE_KEY_PEM` or `PG_SIGNING_PRIVATE_KEY_PATH`), the API additionally populates `ed25519_signature` over the canonical receipt payload, which can be verified offline with the public key (`proofgate verify-receipt`).
+
 ---
 
 ## 2. Redis Atomic Concurrency & Cache Design
@@ -27,7 +29,7 @@ To prevent race conditions when webhooks, job queues, or multi-tab requests trig
 
 | Key Pattern | Type | TTL | Purpose |
 |---|---|---|---|
-| `pg:lock:{idempotency_key}` | String (`worker_uuid`) | `15000 ms` | Distributed mutex ensuring only one worker runs verification/repair per unique payload |
+| `pg:lock:{idempotency_key}` | String (`worker_uuid`) | `15000 ms` (`120000 ms` when repair is enabled, since LLM round-trips can outlive the default) | Distributed mutex ensuring only one worker runs verification/repair per unique payload |
 | `pg:result:{idempotency_key}` | JSON String | `3600 s` | Fast read-through cache for already-verified identical outputs |
 
 ### Atomic Acquisition & Safe Release
@@ -71,6 +73,7 @@ CREATE TABLE IF NOT EXISTS audit_runs (
     repair_attempts    INTEGER NOT NULL DEFAULT 0,
     latency_ms         NUMERIC(10, 3) NOT NULL,
     receipt_signature  CHAR(64) NOT NULL,
+    ed25519_signature  TEXT,
     verified_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

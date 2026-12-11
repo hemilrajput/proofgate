@@ -53,6 +53,34 @@ def _policy() -> VerificationPolicy:
     return load_policy_from_dict(POLICY_RAW)
 
 
+def test_repair_prompt_includes_actionable_violation_details():
+    """The LLM prompt must carry claim_path, claimed and expected values, bounded."""
+    from proofgate.models import ErrorCode, RuleViolation, Severity
+    from proofgate.repair.provider import OpenAICompatibleProvider
+
+    violation = RuleViolation(
+        invariant_id="INV-002",
+        severity=Severity.BLOCKING,
+        error_code=ErrorCode.INVARIANT_MISMATCH,
+        claim_path="$.grand_total",
+        claimed_value="3250.00",
+        expected_value="3200.00",
+        message="Grand total mismatch",
+    )
+    prompt = OpenAICompatibleProvider._build_prompt(
+        [violation], {"grand_total": "3200.00"}, {"grand_total": 3250.0}, "json"
+    )
+    assert "INV-002" in prompt
+    assert "$.grand_total" in prompt
+    assert "3250.00" in prompt
+    assert "3200.00" in prompt
+
+    # Oversized AI-controlled values are truncated to bound the prompt.
+    huge = violation.model_copy(update={"claimed_value": "x" * 500})
+    bounded = OpenAICompatibleProvider._build_prompt([huge], {}, {}, "json")
+    assert "x" * 121 not in bounded
+
+
 def _request(subtotal: float, cited_skus: list[str] | None = None) -> VerifyRequest:
     payload: dict = {"subtotal": subtotal}
     if cited_skus is not None:
