@@ -134,8 +134,16 @@ def test_extracts_negative_currency_from_kv_lines():
 
 def test_conflicting_markdown_duplicate_claims_fails():
     """Conflicting duplicate claims in Markdown (P0-1) emit a blocking conflict violation."""
-    from proofgate import verify, VerificationStatus, ErrorCode, VerifyRequest, AIOutputInput, load_policy
     from pathlib import Path
+
+    from proofgate import (
+        AIOutputInput,
+        ErrorCode,
+        VerificationStatus,
+        VerifyRequest,
+        load_policy,
+        verify,
+    )
 
     policy = load_policy(Path("config/default_policies.yaml"))
     src = {
