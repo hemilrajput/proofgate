@@ -25,6 +25,8 @@ def load_policy_from_dict(raw: dict[str, Any]) -> VerificationPolicy:
         raise PolicySyntaxError(f"Invalid policy schema: {exc}") from exc
 
     for rule in policy.invariants:
+        if rule.check_type == CheckType.SCHEMA_INVARIANT:
+            raise PolicySyntaxError(f"Check type SCHEMA_INVARIANT for invariant '{rule.id}' is not implemented")
         if rule.check_type == CheckType.AST_EXPR:
             if not rule.expr:
                 raise PolicySyntaxError(f"Invariant '{rule.id}' requires 'expr' for AST_EXPR")

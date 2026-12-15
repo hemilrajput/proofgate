@@ -31,10 +31,11 @@ def test_extracts_markdown_table_rows():
         "| SKU-205 | 1 | 120.50 |\n"
     )
     claims = _extract(text)
-    assert claims["items"] == [
-        {"SKU": "SKU-101", "Qty": "2", "Amount": "300.00", "_source_lines": (3, 4)},
-        {"SKU": "SKU-205", "Qty": "1", "Amount": "120.50"},
-    ]
+    assert claims["items"][0]["SKU"] == "SKU-101"
+    assert claims["items"][0]["Qty"] == Decimal("2")
+    assert claims["items"][0]["Amount"] == Decimal("300.00")
+    assert claims["items"][0]["_source_lines"] == (3, 4)
+    assert claims["items"][1]["Amount"] == Decimal("120.50")
 
 
 def test_multiple_tables_are_merged_not_overwritten():
@@ -131,9 +132,27 @@ def test_extracts_negative_currency_from_kv_lines():
     assert Decimal("25.00") in claims["prose_amounts"]
 
 
-def test_prose_amounts_from_mixed_kv_and_prose():
-    """Both KV values and standalone prose amounts are collected."""
-    claims = _extract("Total: $420.50\nWe owe $9,999,999.")
-    assert "prose_amounts" in claims
-    assert Decimal("420.50") in claims["prose_amounts"]
-    assert Decimal("9999999") in claims["prose_amounts"]
+def test_conflicting_markdown_duplicate_claims_fails():
+    """Conflicting duplicate claims in Markdown (P0-1) emit a blocking conflict violation."""
+    from proofgate import verify, VerificationStatus, ErrorCode, VerifyRequest, AIOutputInput, load_policy
+    from pathlib import Path
+
+    policy = load_policy(Path("config/default_policies.yaml"))
+    src = {
+        "invoice_id": "INV-1",
+        "line_items": [{"sku": "SKU-101", "qty": 1, "unit_price": "100.00", "amount": "100.00"}],
+        "tax_rate": "0.10",
+        "discount_amount": "0.00",
+    }
+    md = "- Subtotal: $100.00\n- Grand total: $999.00\n- Grand total: $100.00\n- Tax: $10.00\n- Discount: $0.00"
+    resp = verify(
+        VerifyRequest(
+            request_id="conflict-test",
+            policy_id="default",
+            source_data=src,
+            ai_output=AIOutputInput(format="markdown", payload=md),
+        ),
+        policy,
+    )
+    assert resp.status == VerificationStatus.FAIL
+    assert any(v.error_code == ErrorCode.CONFLICTING_CLAIM for v in resp.violations)

@@ -42,33 +42,51 @@ def sha256_hex(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+def _within_magnitude(d: Decimal) -> bool:
+    return not d.is_finite() or abs(d) <= MAX_NUMERIC_MAGNITUDE
+
+
 def to_decimal(value: Any) -> Decimal | Any:
-    """Convert numeric values and numeric strings to exact Decimal when unambiguous."""
+    """Convert numeric values and numeric strings to exact Decimal when unambiguous.
+
+    Exponent notation (4.205E+2) and values above MAX_NUMERIC_MAGNITUDE are
+    rejected so LLM-controlled text can never raise decimal.Overflow later.
+    """
     if isinstance(value, bool):
         return value
     if isinstance(value, Decimal):
-        return value
+        return value if _within_magnitude(value) else value
     if isinstance(value, int):
-        return Decimal(value)
+        d = Decimal(value)
+        return d if _within_magnitude(d) else value
     if isinstance(value, float):
-        return Decimal(str(value))
+        d = Decimal(str(value))
+        return d if _within_magnitude(d) else value
     if isinstance(value, str):
         stripped = value.strip()
-        if stripped and _looks_numeric(stripped):
+        if stripped and _looks_numeric(stripped) and not _EXPONENT_NOTATION_RE.search(stripped):
             try:
-                return Decimal(stripped)
+                d = Decimal(stripped)
+                return d if _within_magnitude(d) else value
             except InvalidOperation:
                 return value
         # Comma-grouped thousands ("1,234.56") are numeric, not text.
         if stripped and _THOUSANDS_RE.match(stripped):
             try:
-                return Decimal(stripped.replace(",", ""))
+                d = Decimal(stripped.replace(",", ""))
+                return d if _within_magnitude(d) else value
             except InvalidOperation:
                 return value
     return value
 
 
 _THOUSANDS_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+
+# Upper bound for any numeric value a policy expression may operate on;
+# LLM-controlled exponent strings (9.9E+999999) must not reach Decimal math.
+MAX_NUMERIC_MAGNITUDE = Decimal("1e18")
+
+_EXPONENT_NOTATION_RE = re.compile(r"[eE][+-]?\d")
 
 
 def _looks_numeric(text: str) -> bool:

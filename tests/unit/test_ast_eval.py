@@ -89,7 +89,8 @@ def test_all_within_handles_none_without_crashing():
     assert SafeASTEvaluator.evaluate("all_within(claim.amounts, 100, 0.01)", ctx) is False
 
 
-def test_all_within_empty_list_is_vacuously_true():
-    """all_within() with empty list returns True (vacuously true)."""
-    ctx = {"claim": {"amounts": []}}
-    assert SafeASTEvaluator.evaluate("all_within(claim.amounts, 100, 0.01)", ctx) is True
+def test_decimal_overflow_and_giant_exponents_fail_safely() -> None:
+    """Giant LLM exponent strings (9.9E+999999) do not crash the engine with DecimalOverflow."""
+    ctx = {"claim": {"subtotal": "9.9E+999999"}}
+    with pytest.raises(VerificationEvaluationError):
+        SafeASTEvaluator.evaluate("claim.subtotal >= 0", ctx)

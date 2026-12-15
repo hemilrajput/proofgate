@@ -30,3 +30,13 @@ class VerificationEvaluationError(ProofGateError):
     """Raised when an invariant cannot be evaluated due to missing fields or invalid ops."""
 
     code = "PG_MISSING_CLAIM_FIELD"
+
+
+class MissingFieldError(VerificationEvaluationError):
+    """A referenced claim/source field is absent from the evaluation context.
+
+    Subclassed so ``when_present`` rules can skip on *absent* fields only;
+    type errors and arithmetic failures must still fail closed.
+    """
+
+    code = "PG_MISSING_CLAIM_FIELD"

@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import ast
 import operator
-from decimal import Decimal, DivisionByZero, InvalidOperation
+from decimal import Decimal, DecimalException, DivisionByZero, InvalidOperation, localcontext
 from typing import Any
 
-from proofgate.errors import PolicySecurityError, PolicySyntaxError, VerificationEvaluationError
+from proofgate.errors import (
+    MissingFieldError,
+    PolicySecurityError,
+    PolicySyntaxError,
+    VerificationEvaluationError,
+)
 from proofgate.graph.builder import to_decimal
 
 MAX_EXPR_LENGTH = 512
@@ -15,30 +20,46 @@ MAX_AST_DEPTH = 20
 
 ALLOWED_ROOT_NAMES = frozenset({"claim", "source", "line_items", "meta"})
 
+MAX_DECIMAL_MAGNITUDE = Decimal("1e18")
+
+
+def _bounded_decimal(value: Any) -> Decimal:
+    d = value if isinstance(value, Decimal) else to_decimal(value)
+    if not isinstance(d, Decimal):
+        d = Decimal(str(d))
+    if d.is_finite() and abs(d) > MAX_DECIMAL_MAGNITUDE:
+        raise ValueError(f"Value exceeds max magnitude {MAX_DECIMAL_MAGNITUDE}: {d}")
+    return d
+
+
+def _bounded_decimals(*values: Any) -> tuple[Decimal, ...]:
+    return tuple(_bounded_decimal(v) for v in values)
+
 def _safe_within(actual: Any, expected: Any, tol: Any) -> bool:
     """Return True if actual is within tolerance of expected.
 
-    Returns False (never crashes) for non-numeric or None values so that
-    invariants like INV-009 fail gracefully instead of raising.
+    Returns False (never crashes) for non-numeric, None, or out-of-range values.
     """
     try:
-        return abs(Decimal(str(actual)) - Decimal(str(expected))) <= Decimal(str(tol))
-    except (InvalidOperation, ValueError, TypeError):
+        with localcontext() as ctx:
+            ctx.Emax, ctx.Emin = 999999, -999999
+            a, e, t = _bounded_decimals(actual, expected, tol)
+            return abs(a - e) <= t
+    except (DecimalException, ValueError, TypeError):
         return False
 
 
 def _safe_all_within(values: Any, expected: Any, tol: Any) -> bool:
     """Return True if every value in values is within tolerance of expected.
 
-    Returns False (never crashes) for non-numeric or None values. An empty
-    list is vacuously True.
+    Returns False (never crashes) for non-numeric, None, or out-of-range values.
     """
     try:
-        return all(
-            abs(Decimal(str(v)) - Decimal(str(expected))) <= Decimal(str(tol))
-            for v in values
-        )
-    except (InvalidOperation, ValueError, TypeError):
+        with localcontext() as ctx:
+            ctx.Emax, ctx.Emin = 999999, -999999
+            e, t = _bounded_decimals(expected, tol)[0], _bounded_decimals(expected, tol)[1]
+            return all(abs(_bounded_decimal(v) - e) <= t for v in values)
+    except (DecimalException, ValueError, TypeError):
         return False
 
 
@@ -49,7 +70,7 @@ ALLOWED_FUNCTIONS: dict[str, Any] = {
     "max": lambda *args: max(args[0]) if len(args) == 1 and isinstance(args[0], (list, tuple)) else max(args),
     "sum": lambda items: sum(items, Decimal("0")),
     "len": len,
-    "Decimal": lambda val: Decimal(str(val)),
+    "Decimal": lambda val: _bounded_decimal(val),
     "within": _safe_within,
     "all_within": _safe_all_within,
 }
@@ -112,7 +133,7 @@ class DictNamespace:
         if attr.startswith("_"):
             raise PolicySecurityError(f"Access to private/dunder attribute '{attr}' is forbidden")
         if attr not in self._data:
-            raise VerificationEvaluationError(f"Missing field '{self._name}.{attr}'")
+            raise MissingFieldError(f"Missing field '{self._name}.{attr}'")
         return _wrap_value(self._data[attr], f"{self._name}.{attr}")
 
 
@@ -129,7 +150,7 @@ class CollectionProxy:
         projected: list[Any] = []
         for idx, item in enumerate(self._items):
             if not isinstance(item, dict) or attr not in item:
-                raise VerificationEvaluationError(f"Missing field '{self._name}[{idx}].{attr}'")
+                raise MissingFieldError(f"Missing field '{self._name}[{idx}].{attr}'")
             projected.append(_wrap_value(item[attr], f"{self._name}[{idx}].{attr}"))
         return projected
 
@@ -277,10 +298,12 @@ class SafeASTEvaluator:
             left = cls._eval_node(node.left, env)
             right = cls._eval_node(node.right, env)
             try:
-                return BINARY_OPS[type(node.op)](left, right)
+                with localcontext() as ctx:
+                    ctx.Emax, ctx.Emin = 999999, -999999
+                    return BINARY_OPS[type(node.op)](_bounded_decimal(left), _bounded_decimal(right))
             except (ZeroDivisionError, DivisionByZero) as exc:
                 raise VerificationEvaluationError("Division by zero during invariant evaluation") from exc
-            except (TypeError, InvalidOperation) as exc:
+            except (TypeError, DecimalException, ValueError) as exc:
                 raise VerificationEvaluationError(f"Invalid arithmetic operands: {exc}") from exc
 
         if isinstance(node, ast.BoolOp):

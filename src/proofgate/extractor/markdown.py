@@ -45,7 +45,8 @@ class MarkdownClaimExtractor:
     _COMMAS = re.compile(r",")
 
     # Line-level patterns.
-    _KV_LINE = re.compile(r"^(?:\s*[-*•]?\s*)(.*?):\s*(.*?)\s*$")
+    # Linear regex: non-backtracking key before colon, no quadratic interior backtracking.
+    _KV_LINE = re.compile(r"^\s*[-*•]?\s*([^:\n]*?):\s*(.*)$")
     _TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
     _SEPARATOR_ROW = re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
 
@@ -98,6 +99,8 @@ class MarkdownClaimExtractor:
         spans: dict[str, tuple[int, int]],
     ) -> None:
         idx = 0
+        raw_kv_collected: dict[str, list[tuple[Any, int]]] = {}
+
         while idx < len(lines):
             line = lines[idx]
             stripped = line.strip()
@@ -107,8 +110,6 @@ class MarkdownClaimExtractor:
                 table_start = idx + 1  # 1-based line number of header
                 rows, next_idx = self._consume_table(lines, idx)
                 if rows:
-                    # Merge tables instead of overwriting: a later summary
-                    # table must not hide an earlier line-items table.
                     claims.setdefault("items", []).extend(rows)
                     spans.setdefault("$.items", (table_start, next_idx))
                 idx = max(idx + 1, next_idx)
@@ -121,29 +122,37 @@ class MarkdownClaimExtractor:
                 label = self._normalize_label(raw_label)
                 if label:
                     parsed = self._parse_value(raw_value)
-                    # Percent-looking variance values get their own key.
                     if label == "reported_variance_pct" and isinstance(
                         parsed, (int, float, Decimal, str)
                     ):
-                        claims[label] = self._to_decimal(parsed)
-                    else:
-                        claims[label] = parsed
-                    spans[f"$.{label}"] = (idx + 1, idx + 1)
+                        parsed = self._to_decimal(parsed)
+                    raw_kv_collected.setdefault(label, []).append((parsed, idx + 1))
                 else:
-                    # Unrecognized KV label (e.g. "Total:", "Grand:"): still
-                    # extract any currency amounts from the value as prose
-                    # amounts so INV-009 can verify them against grand total.
                     amounts = self._extract_prose_amounts(raw_value)
                     if amounts:
                         claims.setdefault("prose_amounts", []).extend(amounts)
                         spans["$.prose_amounts"] = (idx + 1, idx + 1)
             else:
-                # Standalone currency amounts in prose: "we owe $9,999,999"
                 amounts = self._extract_prose_amounts(stripped)
                 if amounts:
                     claims.setdefault("prose_amounts", []).extend(amounts)
                     spans["$.prose_amounts"] = (idx + 1, idx + 1)
             idx += 1
+
+        # Resolve collected KV claims: if multiple occurrences exist, ensure they agree.
+        # If they disagree, store a conflict marker and emit a violation or invalid value.
+        for label, occurrences in raw_kv_collected.items():
+            values = [occ[0] for occ in occurrences]
+            first_span = occurrences[0][1]
+            last_span = occurrences[-1][1]
+            if len(set(str(v) for v in values)) > 1:
+                # Conflicting claims (e.g. $999.00 followed by $442.05) -> store conflict flag
+                claims[f"{label}_conflict"] = values
+                claims[label] = values[-1]  # or keep last
+                spans[f"$.{label}"] = (first_span, last_span)
+            else:
+                claims[label] = values[0]
+                spans[f"$.{label}"] = (first_span, last_span)
 
     def _consume_table(
         self, lines: list[str], start_idx: int
@@ -162,13 +171,16 @@ class MarkdownClaimExtractor:
         rows: list[dict[str, Any]] = []
         table_start_line = idx
         while idx < len(lines) and self._TABLE_ROW.match(lines[idx].strip()):
-            cells = [c.strip() for c in self._split_table_cells(lines[idx])]
-            if len(cells) == len(header_cells):
-                rows.append(dict(zip(header_cells, cells, strict=True)))
+            raw_cells = [c.strip() for c in self._split_table_cells(lines[idx])]
+            if len(raw_cells) == len(header_cells):
+                parsed_row = {}
+                for h, rc in zip(header_cells, raw_cells, strict=True):
+                    parsed_row[h] = self._parse_value(rc)
+                    parsed_row[f"_{h}_raw"] = rc
+                rows.append(parsed_row)
             idx += 1
 
         if rows:
-            # Attach line-span provenance on the first row for repair targeting.
             rows[0]["_source_lines"] = (table_start_line + 1, idx)
         return rows, idx
 

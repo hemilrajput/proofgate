@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from proofgate.errors import VerificationEvaluationError
+from proofgate.errors import MissingFieldError, VerificationEvaluationError
 from proofgate.extractor.markdown import MarkdownClaimExtractor
 from proofgate.graph.builder import (
     FactGraph,
@@ -120,6 +120,21 @@ class VerifierEngine:
         violations: list[RuleViolation] = []
         rules_checked = 0
 
+        # Check for conflicting Markdown claim duplicates (P0-1)
+        for key, values in claims.items():
+            if key.endswith("_conflict"):
+                metric_name = key[: -len("_conflict")]
+                violations.append(
+                    RuleViolation(
+                        invariant_id=f"CONFLICT-{metric_name.upper()}",
+                        severity=Severity.BLOCKING,
+                        error_code=ErrorCode.CONFLICTING_CLAIM,
+                        claim_path=f"$.{metric_name}",
+                        claimed_value=str(values),
+                        message=f"Conflicting duplicate claims for '{metric_name}': {values}",
+                    )
+                )
+
         for rule in policy.invariants:
             rule_violations, checked = VerifierEngine._evaluate_rule(rule, context, fact_graph, policy)
             if checked:
@@ -196,7 +211,7 @@ class VerifierEngine:
             assert rule.expr is not None
             try:
                 ok = bool(SafeASTEvaluator.evaluate(rule.expr, context))
-            except VerificationEvaluationError as exc:
+            except MissingFieldError as exc:
                 if rule.when_present:
                     return [], False
                 return [
@@ -204,6 +219,16 @@ class VerifierEngine:
                         invariant_id=rule.id,
                         severity=rule.severity,
                         error_code=ErrorCode.MISSING_CLAIM_FIELD,
+                        claim_path=_infer_claim_path(rule.expr),
+                        message=str(exc),
+                    )
+                ], True
+            except VerificationEvaluationError as exc:
+                return [
+                    RuleViolation(
+                        invariant_id=rule.id,
+                        severity=rule.severity,
+                        error_code=ErrorCode.INVARIANT_MISMATCH,
                         claim_path=_infer_claim_path(rule.expr),
                         message=str(exc),
                     )
