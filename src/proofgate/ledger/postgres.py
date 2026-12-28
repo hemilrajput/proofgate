@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from importlib import resources
 from typing import Any, Protocol, runtime_checkable
 from uuid import UUID, uuid4
@@ -98,20 +100,59 @@ def _redact_violation(violation: dict[str, Any]) -> dict[str, Any]:
     return redacted
 
 
+@runtime_checkable
+class ConnectionSource(Protocol):
+    """Hands out a connection that its holder may use exclusively."""
+
+    def connection(self) -> AbstractAsyncContextManager[PostgresConnection]:
+        ...
+
+
+class SharedConnectionSource:
+    """Serialize callers over one connection, for embedding and tests.
+
+    Without the lock, one caller's statements would run inside (and roll back
+    with) another caller's transaction.
+    """
+
+    def __init__(self, conn: PostgresConnection) -> None:
+        self._conn = conn
+        self._lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[PostgresConnection]:
+        async with self._lock:
+            yield self._conn
+
+
+class PooledConnectionSource:
+    """Lend connections from a ``psycopg_pool.AsyncConnectionPool``."""
+
+    def __init__(self, pool: Any) -> None:  # noqa: ANN401
+        self._pool = pool
+
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[PostgresConnection]:
+        async with self._pool.connection() as conn:
+            yield PsycopgConnectionAdapter(conn)
+
+
 class PostgresLedger:
     """Immutable audit trail: audit_runs + claim_violations, parameterized SQL only."""
 
-    def __init__(self, conn: PostgresConnection, migration_sql: str) -> None:
-        self._conn = conn
+    def __init__(self, source: ConnectionSource | PostgresConnection, migration_sql: str) -> None:
+        self._source = (
+            source if isinstance(source, ConnectionSource) else SharedConnectionSource(source)
+        )
         self._migration_sql = migration_sql
-        # Requests share one connection; without serialization, one request's
-        # statements would run inside (and roll back with) another's transaction.
-        self._lock = asyncio.Lock()
 
     async def ensure_schema(self) -> None:
         """Run the DDL migration (split into statements) idempotently."""
-        for statement in self._split_statements(self._migration_sql):
-            await self._conn.execute(statement)
+        async with self._source.connection() as conn, conn.transaction():
+            # Replicas starting together must not run the same DDL concurrently.
+            await conn.execute("SELECT pg_advisory_xact_lock(7305102616)")
+            for statement in self._split_statements(self._migration_sql):
+                await conn.execute(statement)
 
     @staticmethod
     def _split_statements(sql: str) -> list[str]:
@@ -141,29 +182,43 @@ class PostgresLedger:
         repair_attempts: int = 0,
         policy_version: str = "1.0",
         initial_violations: list[RuleViolation] | None = None,
+        request_key: str | None = None,
     ) -> None:
-        """Persist a verification run + violations in a single transaction."""
-        async with self._lock:
-            await self._save_receipt_locked(
-                req, resp, repair_attempts, policy_version, initial_violations
+        """Persist a verification run + violations in a single transaction.
+
+        ``request_key`` identifies the run for replay and defaults to the
+        receipt's idempotency key. Saving an existing request key is a no-op.
+        """
+        async with self._source.connection() as conn:
+            await self._save_receipt_on(
+                conn,
+                req,
+                resp,
+                repair_attempts=repair_attempts,
+                policy_version=policy_version,
+                initial_violations=initial_violations,
+                request_key=request_key or resp.idempotency_key,
             )
 
-    async def _save_receipt_locked(
-        self,
+    @staticmethod
+    async def _save_receipt_on(
+        conn: PostgresConnection,
         req: VerifyRequest,
         resp: VerifyResponse,
+        *,
         repair_attempts: int,
         policy_version: str,
         initial_violations: list[RuleViolation] | None,
+        request_key: str,
     ) -> None:
         run_id = uuid4()
         # Idempotent replay: if this key is already durable, do nothing. The
         # INSERT below uses ON CONFLICT DO NOTHING, but the violation rows
         # reference the fresh run_id -- inserting them against an existing run
         # would violate the foreign key and abort the transaction.
-        existing = await self._conn.fetchrow(
-            "SELECT id FROM audit_runs WHERE idempotency_key = %s",
-            resp.idempotency_key,
+        existing = await conn.fetchrow(
+            "SELECT id FROM audit_runs WHERE request_key = %s",
+            request_key,
         )
         if existing is not None:
             return
@@ -178,18 +233,18 @@ class PostgresLedger:
                 for v in resp.violations
             ]
 
-        async with self._conn.transaction():
-            await self._conn.execute(
+        async with conn.transaction():
+            await conn.execute(
                 """
                 INSERT INTO audit_runs (
                     id, idempotency_key, request_id, policy_id, policy_version,
                     source_hash, output_hash, policy_hash, status,
                     rules_checked, blocking_failures, warning_count,
                     repair_attempts, latency_ms, receipt_signature,
-                    ed25519_signature, verified_at
+                    ed25519_signature, verified_at, request_key
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (idempotency_key) DO NOTHING
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (request_key) DO NOTHING
                 """,
                 run_id,
                 resp.idempotency_key,
@@ -208,20 +263,21 @@ class PostgresLedger:
                 resp.receipt_signature,
                 resp.ed25519_signature,
                 resp.verified_at,
+                request_key,
             )
 
             # Another process may have inserted this key after the check above.
             # Its row wins; adding violations for our unused run_id would break
             # the foreign key.
-            stored = await self._conn.fetchrow(
-                "SELECT id FROM audit_runs WHERE idempotency_key = %s",
-                resp.idempotency_key,
+            stored = await conn.fetchrow(
+                "SELECT id FROM audit_runs WHERE request_key = %s",
+                request_key,
             )
             if stored is None or stored["id"] != run_id:
                 return
 
             for violation, was_repaired in violation_records:
-                await self._conn.execute(
+                await conn.execute(
                     """
                     INSERT INTO claim_violations (
                         id, audit_run_id, invariant_id, severity, error_code,
@@ -243,26 +299,31 @@ class PostgresLedger:
                 )
 
     async def get_receipt(self, idempotency_key: str) -> VerifyResponse | None:
-        """Rehydrate a stored VerifyResponse by idempotency key, or None."""
-        async with self._lock:
-            return await self._get_receipt_locked(idempotency_key)
+        """Rehydrate the most recent receipt with this idempotency key, or None."""
+        async with self._source.connection() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT * FROM audit_runs
+                WHERE idempotency_key = %s
+                ORDER BY verified_at DESC
+                LIMIT 1
+                """,
+                idempotency_key,
+            )
+            return None if row is None else await self._rehydrate(conn, row)
 
-    async def _get_receipt_locked(self, idempotency_key: str) -> VerifyResponse | None:
-        row = await self._conn.fetchrow(
-            """
-            SELECT id, idempotency_key, source_hash, output_hash, policy_hash,
-                   status, rules_checked, blocking_failures, warning_count,
-                   latency_ms, receipt_signature, ed25519_signature, verified_at
-            FROM audit_runs
-            WHERE idempotency_key = %s
-            """,
-            idempotency_key,
-        )
-        if row is None:
-            return None
+    async def get_receipt_for_request(self, request_key: str) -> VerifyResponse | None:
+        """Rehydrate the receipt produced by one exact request, or None."""
+        async with self._source.connection() as conn:
+            row = await conn.fetchrow(
+                "SELECT * FROM audit_runs WHERE request_key = %s", request_key
+            )
+            return None if row is None else await self._rehydrate(conn, row)
 
+    @staticmethod
+    async def _rehydrate(conn: PostgresConnection, row: Any) -> VerifyResponse:  # noqa: ANN401
         run_id: UUID = row["id"]
-        violation_rows = await self._conn.fetch(
+        violation_rows = await conn.fetch(
             """
             SELECT invariant_id, severity, error_code, claim_path,
                    claimed_value, expected_value, delta, message
@@ -307,5 +368,5 @@ class PostgresLedger:
         )
 
     async def ping(self) -> Any:  # noqa: ANN401
-        async with self._lock:
-            return await self._conn.execute("SELECT 1")
+        async with self._source.connection() as conn:
+            return await conn.execute("SELECT 1")

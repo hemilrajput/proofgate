@@ -28,8 +28,17 @@ CREATE TABLE IF NOT EXISTS audit_runs (
 -- Additive migration for ledgers created before Ed25519 receipt signing.
 ALTER TABLE audit_runs ADD COLUMN IF NOT EXISTS ed25519_signature TEXT;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_runs_idempotency
-    ON audit_runs (idempotency_key);
+-- request_key = idempotency_key plus the repair settings. Uniqueness lives here
+-- so a verify-only FAIL and a later repair run of the same payload both persist.
+ALTER TABLE audit_runs ADD COLUMN IF NOT EXISTS request_key CHAR(64);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_runs_request_key
+    ON audit_runs (request_key);
+UPDATE audit_runs SET request_key = idempotency_key WHERE request_key IS NULL;
+ALTER TABLE audit_runs ALTER COLUMN request_key SET NOT NULL;
+
+DROP INDEX IF EXISTS uq_audit_runs_idempotency;
+CREATE INDEX IF NOT EXISTS idx_audit_runs_idempotency_time
+    ON audit_runs (idempotency_key, verified_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_audit_runs_status_time
     ON audit_runs (status, verified_at DESC);

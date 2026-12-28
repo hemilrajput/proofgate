@@ -112,7 +112,7 @@ class FakePostgresConnection:
 
     def __init__(self, *, fail_save: bool = False) -> None:
         self.fail_save = fail_save
-        self.audit_runs: dict[str, dict[str, Any]] = {}  # idempotency_key -> params
+        self.audit_runs: dict[str, dict[str, Any]] = {}  # request_key -> params
         self.violations: list[dict[str, Any]] = []
         self.executed: list[str] = []
 
@@ -124,7 +124,7 @@ class FakePostgresConnection:
         if "audit_runs" in query and "claim_violations" not in query:
             if self.fail_save:
                 raise RuntimeError("simulated postgres write failure")
-            self.audit_runs[params[1]] = {
+            self.audit_runs[params[17]] = {
                 "id": params[0],
                 "idempotency_key": params[1],
                 "request_id": params[2],
@@ -161,7 +161,11 @@ class FakePostgresConnection:
 
     async def fetchrow(self, query: str, *params: Any) -> _Row | None:
         if "audit_runs" in query:
-            stored = self.audit_runs.get(params[0])
+            if "WHERE request_key" in query:
+                stored = self.audit_runs.get(params[0])
+            else:
+                matches = [r for r in self.audit_runs.values() if r["idempotency_key"] == params[0]]
+                stored = max(matches, key=lambda r: r["verified_at"], default=None)
             if stored is None:
                 return None
             return _Row(stored)

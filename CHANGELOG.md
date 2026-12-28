@@ -8,9 +8,14 @@
 - **Repair:** patches may only touch claims covered by a failing rule. Markdown repair uses line-level patches, so passing lines stay unchanged. Malformed LLM replies count as rejected attempts.
 - **API:** Ed25519 signing key is now applied; missing policies return `404`; undecodable bodies return `422`; stored receipts are re-checked after the lock is acquired.
 - **Ledger:** concurrent requests no longer interleave on the shared connection; losing an insert race no longer breaks the foreign key; PII quoted in violation messages is redacted.
+- **Idempotency:** enabling repair (or changing its settings) after a stored `FAIL` now runs the repair instead of replaying the old failure, and both outcomes are recorded.
+- **Ledger connections:** the API uses a connection pool (`PG_POOL_MAX_SIZE`, default 10) that recovers after a PostgreSQL restart.
 - **Packaging:** migrations ship inside the package, and the Docker build includes the metadata files it needs.
 
 ### Changed
+- **Upgrade note:** startup adds `audit_runs.request_key` and moves the unique constraint onto it. Stop older API versions first; they cannot write to the upgraded table.
+- `GET /v1/receipts/{idempotency_key}` returns the most recent run for that key.
+- The `ledger` extra now installs `psycopg-pool`.
 - An unknown `REPAIR_PROVIDER` now stops startup instead of silently using the fake provider.
 - A full-document Markdown patch that adds, removes, or edits passing lines is now rejected.
 

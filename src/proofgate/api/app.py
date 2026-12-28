@@ -21,7 +21,7 @@ from typing import Any
 import redis.asyncio as redis_async
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
-from psycopg import AsyncConnection
+from psycopg_pool import AsyncConnectionPool
 
 from proofgate import (
     AIOutputInput,
@@ -42,8 +42,8 @@ from proofgate.crypto import sign_receipt_ed25519, validate_signing_key
 from proofgate.errors import PolicyNotFoundError, VerificationEvaluationError
 from proofgate.graph.builder import canonical_json, sha256_hex
 from proofgate.ledger.postgres import (
+    PooledConnectionSource,
     PostgresLedger,
-    PsycopgConnectionAdapter,
     load_migration_sql,
     normalize_pg_dsn,
 )
@@ -65,6 +65,11 @@ IDEMPOTENCY_KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 # default 15s mutex TTL, and an expired lock would let a duplicate worker in.
 REPAIR_LOCK_TTL_MS = 120_000
 
+# Fail a request quickly while PostgreSQL is down instead of queueing on the pool.
+PG_POOL_TIMEOUT_SECONDS = 5.0
+PG_STARTUP_TIMEOUT_SECONDS = 30.0
+PG_CONNECT_TIMEOUT_SECONDS = 3
+
 # --- module-level service handles (populated in lifespan) -------------------
 
 settings: Settings | None = None
@@ -73,7 +78,7 @@ postgres_ledger: PostgresLedger | None = None
 repair_provider: LLMProvider | None = None
 signing_private_key_pem: bytes | None = None
 _redis_client: Any = None
-_pg_conn: Any = None
+_pg_pool: Any = None
 
 
 def _build_repair_provider() -> LLMProvider:
@@ -130,7 +135,7 @@ def _load_signing_key() -> bytes | None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global settings, redis_coordinator, postgres_ledger, repair_provider
-    global signing_private_key_pem, _redis_client, _pg_conn
+    global signing_private_key_pem, _redis_client, _pg_pool
     settings = Settings.from_env()
 
     # Validate configuration before opening connections that would need cleanup.
@@ -143,15 +148,33 @@ async def lifespan(_app: FastAPI):
     _redis_client = redis_async.from_url(settings.redis_url, decode_responses=True)
     redis_coordinator = RedisCoordinator(_redis_client)
 
-    _pg_conn = await AsyncConnection.connect(normalize_pg_dsn(settings.database_url), autocommit=True)
-    postgres_ledger = PostgresLedger(PsycopgConnectionAdapter(_pg_conn), migration_sql=load_migration_sql())
-    await postgres_ledger.ensure_schema()
+    _pg_pool = AsyncConnectionPool(
+        normalize_pg_dsn(settings.database_url),
+        # An unanswered connect blocks a pool worker for over two minutes by default,
+        # which would keep the ledger down long after the database is back.
+        kwargs={"autocommit": True, "connect_timeout": PG_CONNECT_TIMEOUT_SECONDS},
+        min_size=1,
+        max_size=settings.pg_pool_max_size,
+        timeout=PG_POOL_TIMEOUT_SECONDS,
+        # The default backs off for minutes; giving up early lets the next
+        # request start a fresh attempt instead of waiting out the delay.
+        reconnect_timeout=PG_POOL_TIMEOUT_SECONDS,
+        # Probe before lending, so connections killed by a PostgreSQL restart
+        # are replaced instead of failing every later request.
+        check=AsyncConnectionPool.check_connection,
+        open=False,
+    )
+    postgres_ledger = PostgresLedger(
+        PooledConnectionSource(_pg_pool), migration_sql=load_migration_sql()
+    )
 
     try:
+        await _pg_pool.open(wait=True, timeout=PG_STARTUP_TIMEOUT_SECONDS)
+        await postgres_ledger.ensure_schema()
         yield
     finally:
-        if _pg_conn is not None:
-            await _pg_conn.close()
+        if _pg_pool is not None:
+            await _pg_pool.close()
         if _redis_client is not None:
             await _redis_client.aclose()
 
@@ -164,14 +187,31 @@ def _require_services() -> None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service initializing")
 
 
-async def _find_stored_receipt(idempotency_key: str) -> VerifyResponse | None:
-    """Look up a finished receipt in Redis, then PostgreSQL (re-warming the cache)."""
-    cached = await redis_coordinator.get_cached_receipt(idempotency_key)  # type: ignore[union-attr]
+def _request_key(idempotency_key: str, repair: RepairConfig) -> str:
+    """Identify a request for replay and locking.
+
+    Repair settings change the outcome, so they must change the key: otherwise a
+    stored verify-only FAIL would be replayed forever once repair is enabled.
+    Verify-only requests keep the plain key, matching rows written before this.
+    """
+    if not repair.enabled:
+        return idempotency_key
+    return sha256_hex(f"{idempotency_key}:{canonical_json(repair.model_dump(mode='json'))}")
+
+
+def _receipt_cache_key(idempotency_key: str) -> str:
+    """Cache key for receipt lookups, kept apart from request replay entries."""
+    return f"receipt:{idempotency_key}"
+
+
+async def _find_replay(request_key: str) -> VerifyResponse | None:
+    """Look up a finished request in Redis, then PostgreSQL (re-warming the cache)."""
+    cached = await redis_coordinator.get_cached_receipt(request_key)  # type: ignore[union-attr]
     if cached is not None:
         return cached
-    existing = await postgres_ledger.get_receipt(idempotency_key)  # type: ignore[union-attr]
+    existing = await postgres_ledger.get_receipt_for_request(request_key)  # type: ignore[union-attr]
     if existing is not None:
-        await redis_coordinator.set_cached_receipt(idempotency_key, existing)  # type: ignore[union-attr]
+        await redis_coordinator.set_cached_receipt(request_key, existing)  # type: ignore[union-attr]
     return existing
 
 
@@ -249,10 +289,12 @@ async def verify_endpoint(request: Request) -> JSONResponse:
     policy_hash = policy.policy_hash or sha256_hex(
         canonical_json(policy.model_dump(exclude={"policy_hash"}, mode="json"))
     )
-    idempotency_key = sha256_hex(f"{source_hash}:{output_hash}:{policy_hash}")
+    request_key = _request_key(
+        sha256_hex(f"{source_hash}:{output_hash}:{policy_hash}"), verify_req.repair
+    )
 
     # 6-7. Idempotent replay from Redis or PostgreSQL (no repair LLM re-invocation).
-    stored = await _find_stored_receipt(idempotency_key)
+    stored = await _find_replay(request_key)
     if stored is not None:
         return JSONResponse(content=json.loads(stored.model_dump_json()))
 
@@ -262,7 +304,7 @@ async def verify_endpoint(request: Request) -> JSONResponse:
     worker_id = str(uuid.uuid4())
     lock_ttl_ms = REPAIR_LOCK_TTL_MS if verify_req.repair.enabled else LOCK_TTL_MS
     acquired = await redis_coordinator.acquire_lock(  # type: ignore[union-attr]
-        idempotency_key, worker_id, ttl_ms=lock_ttl_ms
+        request_key, worker_id, ttl_ms=lock_ttl_ms
     )
     if not acquired:
         return JSONResponse(
@@ -278,7 +320,7 @@ async def verify_endpoint(request: Request) -> JSONResponse:
 
     try:
         # Another worker may have finished between the lookup above and the lock.
-        stored = await _find_stored_receipt(idempotency_key)
+        stored = await _find_replay(request_key)
         if stored is not None:
             return JSONResponse(content=json.loads(stored.model_dump_json()))
 
@@ -313,16 +355,18 @@ async def verify_endpoint(request: Request) -> JSONResponse:
             repair_attempts=repair_attempts,
             policy_version=policy.policy_version,
             initial_violations=initial_violations,
+            # A REPAIRED receipt is keyed by its repaired payload; the ledger holds
+            # no repaired_output, so it must not be replayed for the broken one.
+            request_key=_request_key(resp.idempotency_key, verify_req.repair),
         )
 
         # 11. Warm the Redis cache only after the durable Postgres commit.
-        #     Cache under the receipt's own key AND the original request key:
-        #     a REPAIRED receipt carries a key recomputed from the repaired
-        #     payload (Postgres stores it under that key), while repeated
-        #     identical requests still arrive under the original key.
-        await redis_coordinator.set_cached_receipt(resp.idempotency_key, resp)  # type: ignore[union-attr]
-        if resp.idempotency_key != idempotency_key:
-            await redis_coordinator.set_cached_receipt(idempotency_key, resp)  # type: ignore[union-attr]
+        #     One entry replays identical requests; the other serves
+        #     GET /v1/receipts by the receipt's own (possibly repaired) key.
+        await redis_coordinator.set_cached_receipt(request_key, resp)  # type: ignore[union-attr]
+        await redis_coordinator.set_cached_receipt(  # type: ignore[union-attr]
+            _receipt_cache_key(resp.idempotency_key), resp
+        )
 
         return JSONResponse(content=json.loads(resp.model_dump_json()))
     except VerificationEvaluationError as exc:
@@ -334,7 +378,7 @@ async def verify_endpoint(request: Request) -> JSONResponse:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Verification failed to persist") from exc
     finally:
         # 12. Always release the Lua-guarded lock.
-        await redis_coordinator.release_lock(idempotency_key, worker_id)  # type: ignore[union-attr]
+        await redis_coordinator.release_lock(request_key, worker_id)  # type: ignore[union-attr]
 
 
 @app.get("/v1/receipts/{idempotency_key}")
@@ -343,9 +387,13 @@ async def get_receipt(idempotency_key: str) -> JSONResponse:
     if not IDEMPOTENCY_KEY_RE.match(idempotency_key):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid idempotency_key format")
 
-    stored = await _find_stored_receipt(idempotency_key)
+    cache_key = _receipt_cache_key(idempotency_key)
+    stored = await redis_coordinator.get_cached_receipt(cache_key)  # type: ignore[union-attr]
     if stored is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found")
+        stored = await postgres_ledger.get_receipt(idempotency_key)  # type: ignore[union-attr]
+        if stored is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found")
+        await redis_coordinator.set_cached_receipt(cache_key, stored)  # type: ignore[union-attr]
     return JSONResponse(content=json.loads(stored.model_dump_json()))
 
 

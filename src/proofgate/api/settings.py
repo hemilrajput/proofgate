@@ -16,6 +16,7 @@ class Settings:
     log_level: str
     policy_dir: Path
     max_payload_bytes: int
+    pg_pool_max_size: int = 10
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -28,4 +29,5 @@ class Settings:
             log_level=os.getenv("LOG_LEVEL", "info"),
             policy_dir=Path(os.getenv("POLICY_DIR", "config")),
             max_payload_bytes=int(os.getenv("MAX_PAYLOAD_BYTES", str(2 * 1024 * 1024))),
+            pg_pool_max_size=int(os.getenv("PG_POOL_MAX_SIZE", "10")),
         )

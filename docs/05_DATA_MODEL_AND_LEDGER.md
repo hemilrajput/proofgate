@@ -17,6 +17,15 @@ receipt_signature = sha256(
 )
 ```
 
+Repair settings change the outcome without changing the payload, so replay and locking use a separate `request_key`:
+
+```text
+request_key = idempotency_key                                            # repair disabled
+request_key = sha256(f"{idempotency_key}:{canonical_json(repair)}")      # repair enabled
+```
+
+One `idempotency_key` can therefore have several runs; `GET /v1/receipts/{idempotency_key}` returns the most recent.
+
 `receipt_signature` is an unkeyed digest (anyone can recompute it), so it proves integrity, not authenticity. When an Ed25519 signing key is configured (`PG_SIGNING_PRIVATE_KEY_PEM` or `PG_SIGNING_PRIVATE_KEY_PATH`), the API additionally populates `ed25519_signature` over the canonical receipt payload, which can be verified offline with the public key (`proofgate verify-receipt`).
 
 ---
@@ -29,14 +38,15 @@ To prevent race conditions when webhooks, job queues, or multi-tab requests trig
 
 | Key Pattern | Type | TTL | Purpose |
 |---|---|---|---|
-| `pg:lock:{idempotency_key}` | String (`worker_uuid`) | `15000 ms` (`120000 ms` when repair is enabled, since LLM round-trips can outlive the default) | Distributed mutex ensuring only one worker runs verification/repair per unique payload |
-| `pg:result:{idempotency_key}` | JSON String | `3600 s` | Fast read-through cache for already-verified identical outputs |
+| `pg:lock:{request_key}` | String (`worker_uuid`) | `15000 ms` (`120000 ms` when repair is enabled, since LLM round-trips can outlive the default) | Distributed mutex ensuring only one worker runs verification/repair per unique payload |
+| `pg:result:{request_key}` | JSON String | `3600 s` | Replay cache for already-verified identical requests |
+| `pg:result:receipt:{idempotency_key}` | JSON String | `3600 s` | Latest receipt, for `GET /v1/receipts` |
 
 ### Atomic Acquisition & Safe Release
 
 **Acquire:**
 ```text
-SET pg:lock:{idempotency_key} {worker_uuid} NX PX 15000
+SET pg:lock:{request_key} {worker_uuid} NX PX 15000
 ```
 
 **Release (Lua compare-and-delete so an expired lock never deletes another worker's lock):**
@@ -74,11 +84,15 @@ CREATE TABLE IF NOT EXISTS audit_runs (
     latency_ms         NUMERIC(10, 3) NOT NULL,
     receipt_signature  CHAR(64) NOT NULL,
     ed25519_signature  TEXT,
-    verified_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    verified_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    request_key        CHAR(64) NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_runs_idempotency
-    ON audit_runs (idempotency_key);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_runs_request_key
+    ON audit_runs (request_key);
+
+CREATE INDEX IF NOT EXISTS idx_audit_runs_idempotency_time
+    ON audit_runs (idempotency_key, verified_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_audit_runs_status_time
     ON audit_runs (status, verified_at DESC);
@@ -107,5 +121,5 @@ CREATE INDEX IF NOT EXISTS idx_claim_violations_run_id
 ## 4. Consistency Rules
 
 1. **Write-Before-Deliver:** An API response returning `PASS` or `REPAIRED` must only be emitted *after* the PostgreSQL commit succeeds (when ledger mode is enabled).
-2. **Idempotent Replay:** If `audit_runs` already contains `idempotency_key`, ProofGate returns the persisted receipt immediately without re-invoking any repair LLM.
+2. **Idempotent Replay:** If `audit_runs` already contains the `request_key`, ProofGate returns the persisted receipt without re-invoking any repair LLM. Exception: a `REPAIRED` run is stored under its repaired payload, because the ledger does not hold `repaired_output`; once the cache expires, repeating the original request repairs again.
 3. **Full Lineage on Repair:** When status transitions `FAIL -> REPAIRED`, `claim_violations` preserves the initial caught errors with `repaired = TRUE` so auditors can see *what* the AI originally got wrong and how ProofGate corrected it.

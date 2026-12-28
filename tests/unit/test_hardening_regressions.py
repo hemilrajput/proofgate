@@ -237,18 +237,21 @@ async def test_lifespan_loads_signing_key_and_receipts_are_signed(monkeypatch):
     class _Redis(FakeRedisClient):
         async def aclose(self) -> None: ...
 
-    class _Raw:
-        async def close(self) -> None: ...
+    class _Pool:
+        check_connection = None
 
-    async def _connect(*_args: Any, **_kwargs: Any) -> _Raw:
-        return _Raw()
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None: ...
+
+        async def open(self, **_kwargs: Any) -> None: ...
+
+        async def close(self) -> None: ...
 
     monkeypatch.setenv("PG_SIGNING_PRIVATE_KEY_PEM", private_pem.decode())
     monkeypatch.setenv("POLICY_DIR", str(Path("config").resolve()))
     monkeypatch.setattr(app_module.redis_async, "from_url", lambda *_a, **_k: _Redis())
-    monkeypatch.setattr(app_module.AsyncConnection, "connect", _connect)
-    monkeypatch.setattr(app_module, "PsycopgConnectionAdapter", lambda _raw: _SchemaTolerantPostgres())
-    for name in ("signing_private_key_pem", "repair_provider", "_redis_client", "_pg_conn"):
+    monkeypatch.setattr(app_module, "AsyncConnectionPool", _Pool)
+    monkeypatch.setattr(app_module, "PooledConnectionSource", lambda _pool: _SchemaTolerantPostgres())
+    for name in ("signing_private_key_pem", "repair_provider", "_redis_client", "_pg_pool"):
         monkeypatch.setattr(app_module, name, None)
     try:
         async with app_module.lifespan(app_module.app):
@@ -338,7 +341,7 @@ async def test_losing_an_insert_race_writes_no_orphan_violations():
         async def execute(self, query: str, *params: Any) -> Any:
             if "INSERT INTO audit_runs" in query:
                 # ON CONFLICT DO NOTHING: the other process's row stays.
-                self.audit_runs[params[1]] = {"id": "other-run"}
+                self.audit_runs[params[17]] = {"id": "other-run"}
                 return None
             return await super().execute(query, *params)
 
@@ -347,3 +350,48 @@ async def test_losing_an_insert_race_writes_no_orphan_violations():
     assert failing.violations
     await PostgresLedger(conn, migration_sql="").save_receipt(_req(CLAIMS), failing)
     assert conn.violations == []
+
+
+@pytest.mark.asyncio
+async def test_enabling_repair_after_a_failure_actually_repairs(monkeypatch):
+    _, _, pg_conn, redis_client = _setup_app_context()
+    provider = FakeRepairProvider(always_fail=True)
+    monkeypatch.setattr(app_module, "repair_provider", provider)
+
+    async def post(repair: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "request_id": "r",
+            "policy_id": "default_policies",
+            "source_data": SOURCE,
+            "ai_output": {"format": "json", "payload": {**CLAIMS, "grand_total": 999}},
+            "repair": repair,
+        }
+        resp = await app_module.verify_endpoint(_make_request(json.dumps(payload).encode()))
+        return json.loads(resp.body)
+
+    try:
+        assert (await post({"enabled": False}))["status"] == "FAIL"
+        exhausted = await post({"enabled": True, "max_attempts": 1})
+        assert exhausted["status"] == "FAIL_CLOSED"
+        assert len(pg_conn.audit_runs) == 2, "both outcomes must be durable"
+
+        # Without Redis, each request still replays its own outcome from the ledger.
+        redis_client._store.clear()
+        assert (await post({"enabled": False}))["status"] == "FAIL"
+        assert (await post({"enabled": True, "max_attempts": 1}))["status"] == "FAIL_CLOSED"
+        assert len(provider.calls) == 1
+
+        # Receipt lookup returns the latest outcome, with or without the cache.
+        redis_client._store.clear()
+        latest = await app_module.get_receipt(exhausted["idempotency_key"])
+        assert json.loads(latest.body)["status"] == "FAIL_CLOSED"
+
+        monkeypatch.setattr(app_module, "repair_provider", FakeRepairProvider(patch={"grand_total": 442.05}))
+        repaired = await post({"enabled": True, "max_attempts": 2})
+        assert repaired["status"] == "REPAIRED"
+
+        # The ledger has no repaired_output, so an uncached repeat must still return one.
+        redis_client._store.clear()
+        assert (await post({"enabled": True, "max_attempts": 2}))["repaired_output"]
+    finally:
+        _restore_app_module()

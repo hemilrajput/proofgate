@@ -135,4 +135,4 @@ A two-pass review on 2026-12-14 (v0.3.0) found 45 issues (9 P0, 17 P1, 5 P2, 14 
 - [x] **P0-8** Repair merge accepts changes outside failing fields; Markdown repair replaces the whole document.
 - [x] **P0-9** The Markdown repair prompt asks real LLMs for JSON but treats the reply as Markdown.
 
-Also closed: P1-5, P1-6, P1-12 (ledger redaction only), P3-1, P3-10. Partly closed: P1-1 (statements are serialized; pooling and reconnect remain) and P1-4 (re-check after lock and insert race; lock renewal remains).
+Also closed: P1-5, P1-6, P1-12 (ledger redaction only), P3-1, P3-10. P1-1 (connection pool that recovers after a PostgreSQL restart) and P1-2 (repair settings are part of the request key) are closed too. Partly closed: P1-4 (re-check after lock and insert race; lock renewal remains). P1-3 stays open: the ledger does not store `repaired_output`, so an uncached repeat of a repaired request runs repair again.
