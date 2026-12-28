@@ -28,6 +28,17 @@ DATABASE_URL = normalize_pg_dsn(
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _require_live_api():
+    """Skip locally when the stack is down; in CI a missing stack stays a failure."""
+    if os.getenv("CI"):
+        return
+    try:
+        httpx.get(f"{API_BASE}/health", timeout=2.0, trust_env=False)
+    except httpx.TransportError:
+        pytest.skip(f"ProofGate API not reachable at {API_BASE}; run `docker compose up -d`")
+
+
 def _valid_verify_body(request_id: str) -> dict[str, Any]:
     return {
         "request_id": request_id,

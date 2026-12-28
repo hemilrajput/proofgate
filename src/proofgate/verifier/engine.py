@@ -9,7 +9,12 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from proofgate.errors import MissingFieldError, VerificationEvaluationError
+from proofgate.errors import (
+    MissingFieldError,
+    PolicySecurityError,
+    PolicySyntaxError,
+    VerificationEvaluationError,
+)
 from proofgate.extractor.markdown import MarkdownClaimExtractor
 from proofgate.graph.builder import (
     FactGraph,
@@ -76,24 +81,57 @@ def _infer_claim_path(expr: str) -> str:
     return "$"
 
 
-def _find_dict_key(row: dict[str, Any], candidates: tuple[str, ...]) -> str | None:
-    """Find the best-matching dict key for any candidate substring.
+AMOUNT_KEYS = ("amount", "line total", "total", "price")
+UNIT_PRICE_KEYS = ("unit price", "price per unit", "unit cost", "unit amount")
+QUANTITY_KEYS = ("qty", "quantity")
 
-    Prefers an exact case-insensitive key match, then falls back to the first
-    key whose lowercase name contains any candidate substring.
+
+def _find_dict_key(
+    row: dict[str, Any],
+    candidates: tuple[str, ...],
+    *,
+    exclude: tuple[str, ...] = (),
+) -> str | None:
+    """Find the row key matching the highest-priority candidate.
+
+    Exact matches beat substring matches, and candidate order beats column
+    order, so the result never depends on how a table happens to be laid out.
     """
-    lowered_keys = {k.lower(): k for k in row}
-    # 1. Exact case-insensitive match first.
+    # Underscore-prefixed keys are extractor provenance, not claimed columns.
+    normalized = {
+        " ".join(key.lower().replace("_", " ").split()): key
+        for key in row
+        if not key.startswith("_")
+    }
+    names = [name for name in normalized if not any(term in name for term in exclude)]
     for candidate in candidates:
-        if candidate in lowered_keys:
-            return lowered_keys[candidate]
-    # 2. Substring match fallback.
-    for key in row:
-        lowered = key.lower()
-        for candidate in candidates:
-            if candidate in lowered:
-                return key
+        if candidate in names:
+            return normalized[candidate]
+    for candidate in candidates:
+        for name in names:
+            if candidate in name:
+                return normalized[name]
     return None
+
+
+def _find_amount_key(row: dict[str, Any]) -> str | None:
+    """Locate the line-total column, never a per-unit price."""
+    return _find_dict_key(row, AMOUNT_KEYS, exclude=("unit",))
+
+
+def _numeric_field(row: dict[str, Any], key: str | None) -> Decimal | None:
+    value = to_decimal(row[key]) if key else None
+    return value if isinstance(value, Decimal) and value.is_finite() else None
+
+
+def _source_line_amount(row: dict[str, Any]) -> Decimal | None:
+    """Return the source line total, derived from quantity x unit price if absent."""
+    amount_key = _find_amount_key(row)
+    if amount_key:
+        return _numeric_field(row, amount_key)
+    unit_price = _numeric_field(row, _find_dict_key(row, UNIT_PRICE_KEYS))
+    quantity = _numeric_field(row, _find_dict_key(row, QUANTITY_KEYS))
+    return None if unit_price is None or quantity is None else unit_price * quantity
 
 
 class VerifierEngine:
@@ -120,9 +158,10 @@ class VerifierEngine:
         violations: list[RuleViolation] = []
         rules_checked = 0
 
-        # Check for conflicting Markdown claim duplicates (P0-1)
+        # Only the Markdown extractor emits conflict markers; a JSON payload may
+        # legitimately contain a field whose name ends in "_conflict".
         for key, values in claims.items():
-            if key.endswith("_conflict"):
+            if request.ai_output.format == "markdown" and key.endswith("_conflict"):
                 metric_name = key[: -len("_conflict")]
                 violations.append(
                     RuleViolation(
@@ -136,7 +175,23 @@ class VerifierEngine:
                 )
 
         for rule in policy.invariants:
-            rule_violations, checked = VerifierEngine._evaluate_rule(rule, context, fact_graph, policy)
+            try:
+                rule_violations, checked = VerifierEngine._evaluate_rule(rule, context, fact_graph, policy)
+            except (PolicySyntaxError, PolicySecurityError):
+                raise
+            except Exception as exc:
+                # AI-controlled values must never crash a run: an unevaluable
+                # rule fails closed, and the remaining rules still execute.
+                checked = True
+                rule_violations = [
+                    RuleViolation(
+                        invariant_id=rule.id,
+                        severity=Severity.BLOCKING,
+                        error_code=ErrorCode.INVARIANT_MISMATCH,
+                        claim_path=_infer_claim_path(rule.expr) if rule.expr else "$",
+                        message=f"Invariant could not be evaluated ({type(exc).__name__})",
+                    )
+                ]
             if checked:
                 rules_checked += 1
             violations.extend(rule_violations)
@@ -342,13 +397,14 @@ class VerifierEngine:
                 if not isinstance(claim_item, dict):
                     continue
                 sku_key = _find_dict_key(claim_item, ("sku",))
-                amount_key = _find_dict_key(claim_item, ("amount", "line_total", "total", "price"))
+                amount_key = _find_amount_key(claim_item)
+                compares_unit_price = amount_key is None
+                if compares_unit_price:
+                    amount_key = _find_dict_key(claim_item, UNIT_PRICE_KEYS)
                 if not sku_key or not amount_key:
                     continue
                 claim_sku = str(claim_item[sku_key]).strip()
-                claim_amount = to_decimal(claim_item[amount_key])
-                if not isinstance(claim_amount, Decimal):
-                    continue
+                claim_amount = _numeric_field(claim_item, amount_key)
 
                 # Find matching source item by SKU (case-insensitive).
                 source_item = None
@@ -375,11 +431,27 @@ class VerifierEngine:
 
                 matched_source_skus.add(claim_sku.lower())
 
-                source_amount_key = _find_dict_key(source_item, ("amount", "line_total", "total", "price"))
-                if not source_amount_key:
+                if compares_unit_price:
+                    source_amount = _numeric_field(
+                        source_item, _find_dict_key(source_item, UNIT_PRICE_KEYS)
+                    )
+                else:
+                    source_amount = _source_line_amount(source_item)
+                if source_amount is None:
                     continue
-                source_amount = to_decimal(source_item[source_amount_key])
-                if not isinstance(source_amount, Decimal):
+
+                if claim_amount is None:
+                    violations.append(
+                        RuleViolation(
+                            invariant_id=rule.id,
+                            severity=rule.severity,
+                            error_code=ErrorCode.INVARIANT_MISMATCH,
+                            claim_path=f"$.items[{idx}].{amount_key}",
+                            claimed_value=str(claim_item[amount_key]),
+                            expected_value=format(source_amount, "f"),
+                            message=f"Line item '{claim_sku}' amount is not a valid number",
+                        )
+                    )
                     continue
 
                 if abs(claim_amount - source_amount) > tol:
@@ -411,11 +483,8 @@ class VerifierEngine:
                     source_sku = str(source_item[source_sku_key]).strip()
                     if source_sku.lower() in matched_source_skus:
                         continue
-                    source_amount_key = _find_dict_key(source_item, ("amount", "line_total", "total", "price"))
-                    if not source_amount_key:
-                        continue
-                    source_amount = to_decimal(source_item[source_amount_key])
-                    if not isinstance(source_amount, Decimal):
+                    source_amount = _source_line_amount(source_item)
+                    if source_amount is None:
                         continue
                     violations.append(
                         RuleViolation(

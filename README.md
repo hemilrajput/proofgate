@@ -50,7 +50,6 @@ proofgate/
 │   └── default_policies.yaml             # Declarative verification invariants & tolerances
 ├── docs/                                 # Architecture, specs, ledger DDL, security & phase playbooks
 ├── examples/                             # Runnable 10-second catch-and-heal demo
-├── migrations/                           # PostgreSQL audit ledger DDL
 ├── packages/ts-sdk/                      # @proofgate/sdk typed TypeScript client
 ├── src/proofgate/                        # Core engine, extractor, ledger, repair, CLI & API
 ├── tests/                                # Unit, security, and Docker integration tests

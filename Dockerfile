@@ -21,15 +21,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml ./pyproject.toml
+# README.md is required by the pyproject metadata; the build fails without it.
+COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 COPY config ./config
 
 # Install the proofgate package + runtime deps into an isolated prefix so the
 # runtime image has proofgate on PYTHONPATH (/install/lib/python3.12/site-packages).
 RUN pip install --prefix /install \
-    . \
-    fastapi uvicorn[standard] redis psycopg[binary] httpx pyyaml
+    ".[api,ledger]" httpx
 
 # ---------------------------------------------------------------- #
 FROM python:3.12-slim AS runtime
@@ -48,7 +48,6 @@ WORKDIR /app
 COPY --from=builder /install /install
 COPY src ./src
 COPY config ./config
-COPY migrations ./migrations
 
 EXPOSE 8000
 

@@ -10,8 +10,11 @@ the sole authority on whether a repair passed.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
+
+_CODE_FENCE = re.compile(r"^```[A-Za-z]*\n(.*?)\n?```$", re.DOTALL)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,8 +45,10 @@ class LLMProvider(Protocol):
     ) -> RepairLLMResult:
         """Propose a patched payload for only the failing claim nodes.
 
-        Returns structured JSON node patches (or a full Markdown string)
-        wrapped in explicit boundary tags. Re-verification decides pass/fail.
+        For JSON payloads, return an object keyed by claim_path. For Markdown,
+        return an object keyed by line number (or ``append``), or the full
+        document. Edits outside the failing claims are rejected, and
+        re-verification decides pass/fail.
         """
         ...
 
@@ -133,31 +138,48 @@ class OpenAICompatibleProvider:
         node_lines = "\n".join(
             OpenAICompatibleProvider._describe_violation(n) for n in broken_nodes
         )
+        facts = {k: v for k, v in ground_truth_slice.items() if k != "editable_lines"}
+        if output_format == "markdown":
+            instructions = (
+                "Return ONLY a JSON object mapping line numbers (as strings) to the full "
+                'replacement text of that line, e.g. {"4": "- Subtotal: $10.00"}.\n'
+                "Edit only the editable lines below. If a required claim is missing "
+                'entirely, add it with the key "append".\n'
+                f"Editable lines: {ground_truth_slice.get('editable_lines', {})}\n"
+            )
+        else:
+            instructions = (
+                "Return ONLY a valid JSON object of patches keyed by claim_path. "
+                "Do not invent fields.\n"
+            )
         return (
             "You are a surgical repair assistant. Fix ONLY the failing fields below.\n"
-            "Return valid JSON patches keyed by claim_path. Do not invent fields.\n"
-            f"Ground truth slice: {ground_truth_slice}\n"
+            f"{instructions}"
+            f"Ground truth slice: {facts}\n"
             f"Failing nodes:\n{node_lines}\n"
-            f"Current payload (bounded): <<PAYLOAD>>\n{payload_repr}\n<<PAYLOAD>>\n"
-            f"Output format: {output_format}"
+            f"Current payload (bounded): <<PAYLOAD>>\n{payload_repr}\n<<PAYLOAD>>"
         )
 
     @staticmethod
-    def _extract_patch(text: str, output_format: Literal["json", "markdown"]) -> Any:
-        if output_format == "markdown":
-            return text
-        try:
-            return json.loads(text)
-        except (json.JSONDecodeError, ValueError):
-            # Best-effort: extract the first JSON object block.
-            start = text.find("{")
-            end = text.rfind("}")
-            if start != -1 and end != -1 and end > start:
-                try:
-                    return json.loads(text[start : end + 1])
-                except (json.JSONDecodeError, ValueError):
-                    return {"raw": text}
-            return {"raw": text}
+    def _extract_patch(
+        text: str, output_format: Literal["json", "markdown"]
+    ) -> dict[str, Any] | str:
+        """Parse a reply into a patch object, or return the text if it holds none.
+
+        The repair graph rejects bare text for JSON payloads and treats it as a
+        full-document proposal (still scope-checked) for Markdown payloads.
+        """
+        fenced = _CODE_FENCE.match(text.strip())
+        body = fenced.group(1) if fenced else text
+        start, end = body.find("{"), body.rfind("}")
+        for candidate in (body, body[start : end + 1] if 0 <= start < end else ""):
+            try:
+                parsed = json.loads(candidate)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+        return body
 
 
 class AnthropicProvider:

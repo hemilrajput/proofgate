@@ -6,6 +6,7 @@ The graph runs offline without the LangGraph package (each node is a plain metho
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 from proofgate.errors import VerificationEvaluationError
 from proofgate.graph.builder import FactGraphBuilder, canonical_json, sha256_hex
 from proofgate.models import (
+    AIOutputInput,
     ErrorCode,
     RepairAttemptRecord,
     RepairLineage,
@@ -23,6 +25,14 @@ from proofgate.models import (
     VerificationSummary,
     VerifyRequest,
     VerifyResponse,
+)
+from proofgate.repair.patching import (
+    PatchRejectedError,
+    apply_json_patch,
+    apply_markdown_patch,
+    editable_markdown_lines,
+    out_of_scope_paths,
+    repair_scope,
 )
 from proofgate.repair.provider import LLMProvider, RepairLLMResult
 from proofgate.verifier.engine import VerifierEngine
@@ -91,7 +101,8 @@ class SurgicalRepairGraph:
 
     async def run(self) -> VerifyResponse:
         """Execute the bounded repair loop and return a final receipt."""
-        initial_resp = self._verify_payload(self._state.best_payload)
+        # Verification is CPU-bound; keep it off the event loop.
+        initial_resp = await asyncio.to_thread(self._verify_payload, self._state.best_payload)
         self._state.best_response = initial_resp
         self._state.violations = list(initial_resp.violations)
 
@@ -191,6 +202,10 @@ class SurgicalRepairGraph:
             path = v.claim_path.lstrip("$.")
             if path in source:
                 slice_[path] = source[path]
+        payload = self._state.best_payload.payload
+        if isinstance(payload, str):
+            scope = repair_scope(broken, self._state.policy)
+            slice_["editable_lines"] = editable_markdown_lines(payload, broken, scope)
         return broken, slice_
 
     async def _surgical_patch_step(
@@ -209,43 +224,36 @@ class SurgicalRepairGraph:
         self._state.attempts += 1
         self._state.repair_tokens_used += result.prompt_tokens + result.completion_tokens
 
-        candidate_payload = self._merge_patch(self._state.best_payload, result.patched_payload)
-        candidate_resp = self._verify_payload(candidate_payload)
-
         before_blocking = self._blocking_count(self._state.best_response)
+        try:
+            candidate_payload, scope_error = self._merge_patch(
+                self._state.best_payload, result.patched_payload
+            )
+        except PatchRejectedError as exc:
+            self._record_attempt(
+                broken_nodes, result, before_blocking, before_blocking, str(exc)
+            )
+            return
+        candidate_resp = await asyncio.to_thread(self._verify_payload, candidate_payload)
+
         after_blocking = self._blocking_count(candidate_resp)
         before_ids = self._blocking_invariant_ids(self._state.best_response)
         after_ids = self._blocking_invariant_ids(candidate_resp)
         regressed_ids = sorted(after_ids - before_ids)
 
-        accepted = (after_blocking < before_blocking) and not regressed_ids
         rejection_reason: str | None = None
-        if not accepted:
-            if regressed_ids:
-                rejection_reason = f"Regression in invariant(s): {regressed_ids}"
-            else:
-                rejection_reason = (
-                    f"Non-monotonic: blocking failures {before_blocking} -> {after_blocking}"
-                )
-
-        patch_diff = (
-            canonical_json(result.patched_payload)
-            if isinstance(result.patched_payload, dict)
-            else str(result.patched_payload)
-        )
-        self._state.attempt_records.append(
-            RepairAttemptRecord(
-                attempt_number=self._state.attempts,
-                target_nodes=[v.invariant_id for v in broken_nodes],
-                patch_diff=patch_diff,
-                violations_before=before_blocking,
-                violations_after=after_blocking,
-                accepted=accepted,
-                rejection_reason=rejection_reason,
+        if regressed_ids:
+            rejection_reason = f"Regression in invariant(s): {regressed_ids}"
+        elif scope_error:
+            rejection_reason = scope_error
+        elif after_blocking >= before_blocking:
+            rejection_reason = (
+                f"Non-monotonic: blocking failures {before_blocking} -> {after_blocking}"
             )
+        self._record_attempt(
+            broken_nodes, result, before_blocking, after_blocking, rejection_reason
         )
-
-        if not accepted:
+        if rejection_reason is not None:
             return
 
         self._state.best_payload = candidate_payload
@@ -273,37 +281,44 @@ class SurgicalRepairGraph:
 
         self._state.best_response = candidate_resp
 
-    @staticmethod
-    def _normalize_claim_key(key: str) -> str:
-        """Normalize a claim_path key (e.g. ``$.grand_total``) to a field name (``grand_total``)."""
-        if not isinstance(key, str):
-            return key
-        if key.startswith("$."):
-            return key[2:]
-        if key.startswith("$"):
-            return key[1:]
-        return key
+    def _record_attempt(
+        self,
+        broken_nodes: list[RuleViolation],
+        result: RepairLLMResult,
+        before_blocking: int,
+        after_blocking: int,
+        rejection_reason: str | None,
+    ) -> None:
+        """Append one attempt to the lineage; no rejection reason means accepted."""
+        patch = result.patched_payload
+        self._state.attempt_records.append(
+            RepairAttemptRecord(
+                attempt_number=self._state.attempts,
+                target_nodes=[v.invariant_id for v in broken_nodes],
+                patch_diff=canonical_json(patch) if isinstance(patch, dict) else str(patch),
+                violations_before=before_blocking,
+                violations_after=after_blocking,
+                accepted=rejection_reason is None,
+                rejection_reason=rejection_reason,
+            )
+        )
 
     def _merge_patch(
-        self,
-        current: Any,
-        patch: dict[str, Any] | str,
-    ) -> Any:
-        """Merge only patched fields back; preserve passing sections.
+        self, current: AIOutputInput, patch: dict[str, Any] | str
+    ) -> tuple[AIOutputInput, str | None]:
+        """Apply a patch; return the candidate and a scope error, if any.
 
-        Patches may be keyed by claim_path (``$.grand_total``) or by plain
-        field name (``grand_total``); both are accepted.
+        Raises ``PatchRejectedError`` when no candidate can be built at all.
         """
-        ai = current
-        if ai.format == "json" and isinstance(ai.payload, dict) and isinstance(patch, dict):
-            merged = dict(ai.payload)
-            for key, value in patch.items():
-                merged[self._normalize_claim_key(key)] = value
-            return type(ai)(format="json", payload=merged)
-        # Markdown or full-string patch: replace payload wholesale.
-        if isinstance(patch, str):
-            return type(ai)(format=ai.format, payload=patch)
-        return current
+        scope = repair_scope(self._state.violations, self._state.policy)
+        if isinstance(current.payload, str):
+            text = apply_markdown_patch(current.payload, patch, self._state.violations, scope)
+            return AIOutputInput(format=current.format, payload=text), None
+
+        merged = apply_json_patch(current.payload, patch)
+        stray = out_of_scope_paths(current.payload, merged, scope)
+        error = f"Edit outside failing claims: {stray}" if stray else None
+        return AIOutputInput(format=current.format, payload=merged), error
 
     # ------------------------------------------------------------------ #
     # Terminal nodes

@@ -8,9 +8,11 @@ without touching valid passing prose. Never calls an LLM.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, ClassVar
+
+from proofgate.graph.builder import MAX_NUMERIC_MAGNITUDE
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +21,8 @@ class ExtractedMarkdownClaims:
 
     claims: dict[str, Any]
     source_spans: dict[str, tuple[int, int]]
+    # Exact 1-based lines per claim path; spans may enclose unrelated lines.
+    claim_lines: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
 
 class MarkdownClaimExtractor:
@@ -45,8 +49,6 @@ class MarkdownClaimExtractor:
     _COMMAS = re.compile(r",")
 
     # Line-level patterns.
-    # Linear regex: non-backtracking key before colon, no quadratic interior backtracking.
-    _KV_LINE = re.compile(r"^\s*[-*•]?\s*([^:\n]*?):\s*(.*)$")
     _TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
     _SEPARATOR_ROW = re.compile(r"^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$")
 
@@ -58,7 +60,12 @@ class MarkdownClaimExtractor:
     )
 
     # Percent variance: +15.2% / -12.4%.
-    _PERCENT = re.compile(r"([+-]?\d+(?:\.\d+)?)\s*%")
+    # The lookbehind stops a long digit run from being rescanned at every offset.
+    _PERCENT = re.compile(r"(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%")
+
+    # Plain decimals only: Decimal() itself also accepts exponents, NaN and
+    # Infinity, which must never enter policy math from LLM-controlled text.
+    _PLAIN_DECIMAL = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
 
     # Standalone currency amounts in prose: $9,999,999, €42.05, USD 50.00, etc.
     _CURRENCY_AMOUNT = re.compile(
@@ -74,11 +81,12 @@ class MarkdownClaimExtractor:
         """Extract deterministic claims and line spans from Markdown text."""
         claims: dict[str, Any] = {}
         spans: dict[str, tuple[int, int]] = {}
+        claim_lines: dict[str, tuple[int, ...]] = {}
 
         lines = text.split("\n")
 
         # 1. Line-by-line: key/value metrics and Markdown tables.
-        self._scan_lines(lines, claims, spans)
+        self._scan_lines(lines, claims, spans, claim_lines)
 
         # 2. Whole-text: inline citations (bracket / backtick / entity ID).
         cited = self._extract_citations(text)
@@ -86,7 +94,7 @@ class MarkdownClaimExtractor:
             claims["cited_entities"] = cited
             spans["$.cited_entities"] = (1, len(lines))
 
-        return ExtractedMarkdownClaims(claims=claims, source_spans=spans)
+        return ExtractedMarkdownClaims(claims=claims, source_spans=spans, claim_lines=claim_lines)
 
     # ------------------------------------------------------------------ #
     # Line scanning
@@ -97,6 +105,7 @@ class MarkdownClaimExtractor:
         lines: list[str],
         claims: dict[str, Any],
         spans: dict[str, tuple[int, int]],
+        claim_lines: dict[str, tuple[int, ...]],
     ) -> None:
         idx = 0
         raw_kv_collected: dict[str, list[tuple[Any, int]]] = {}
@@ -108,35 +117,28 @@ class MarkdownClaimExtractor:
             # Markdown table block: header -> separator -> data rows.
             if self._TABLE_ROW.match(stripped):
                 table_start = idx + 1  # 1-based line number of header
-                rows, next_idx = self._consume_table(lines, idx)
+                rows, row_lines, next_idx = self._consume_table(lines, idx)
                 if rows:
+                    offset = len(claims.get("items", []))
+                    for pos, line_no in enumerate(row_lines, start=offset):
+                        claim_lines[f"$.items[{pos}]"] = (line_no,)
+                    claim_lines["$.items"] = claim_lines.get("$.items", ()) + tuple(row_lines)
                     claims.setdefault("items", []).extend(rows)
                     spans.setdefault("$.items", (table_start, next_idx))
                 idx = max(idx + 1, next_idx)
                 continue
 
             # Key/Value metric line: "- Subtotal: $420.50"
-            kv = self._KV_LINE.match(stripped)
-            if kv:
-                raw_label, raw_value = kv.group(1), kv.group(2)
+            raw_label, colon, raw_value = stripped.partition(":")
+            if colon:
                 label = self._normalize_label(raw_label)
                 if label:
                     parsed = self._parse_value(raw_value)
-                    if label == "reported_variance_pct" and isinstance(
-                        parsed, (int, float, Decimal, str)
-                    ):
-                        parsed = self._to_decimal(parsed)
                     raw_kv_collected.setdefault(label, []).append((parsed, idx + 1))
                 else:
-                    amounts = self._extract_prose_amounts(raw_value)
-                    if amounts:
-                        claims.setdefault("prose_amounts", []).extend(amounts)
-                        spans["$.prose_amounts"] = (idx + 1, idx + 1)
+                    self._record_prose_amounts(raw_value, idx + 1, claims, spans, claim_lines)
             else:
-                amounts = self._extract_prose_amounts(stripped)
-                if amounts:
-                    claims.setdefault("prose_amounts", []).extend(amounts)
-                    spans["$.prose_amounts"] = (idx + 1, idx + 1)
+                self._record_prose_amounts(stripped, idx + 1, claims, spans, claim_lines)
             idx += 1
 
         # Resolve collected KV claims: if multiple occurrences exist, ensure they agree.
@@ -145,7 +147,8 @@ class MarkdownClaimExtractor:
             values = [occ[0] for occ in occurrences]
             first_span = occurrences[0][1]
             last_span = occurrences[-1][1]
-            if len(set(str(v) for v in values)) > 1:
+            claim_lines[f"$.{label}"] = tuple(occ[1] for occ in occurrences)
+            if len(set(values)) > 1:
                 # Conflicting claims (e.g. $999.00 followed by $442.05) -> store conflict flag
                 claims[f"{label}_conflict"] = values
                 claims[label] = values[-1]  # or keep last
@@ -154,14 +157,29 @@ class MarkdownClaimExtractor:
                 claims[label] = values[0]
                 spans[f"$.{label}"] = (first_span, last_span)
 
+    def _record_prose_amounts(
+        self,
+        text: str,
+        line_no: int,
+        claims: dict[str, Any],
+        spans: dict[str, tuple[int, int]],
+        claim_lines: dict[str, tuple[int, ...]],
+    ) -> None:
+        """Append currency amounts found in prose together with their line number."""
+        amounts = self._extract_prose_amounts(text)
+        if amounts:
+            claims.setdefault("prose_amounts", []).extend(amounts)
+            spans["$.prose_amounts"] = (line_no, line_no)
+            claim_lines["$.prose_amounts"] = claim_lines.get("$.prose_amounts", ()) + (line_no,)
+
     def _consume_table(
         self, lines: list[str], start_idx: int
-    ) -> tuple[list[dict[str, Any]], int]:
-        """Consume a Markdown table block starting at a header row."""
+    ) -> tuple[list[dict[str, Any]], list[int], int]:
+        """Consume a table block; return rows, their 1-based lines, and the next index."""
         header_line = lines[start_idx]
         header_cells = [c.strip() for c in self._split_table_cells(header_line)]
         if not header_cells:
-            return [], start_idx + 1
+            return [], [], start_idx + 1
 
         idx = start_idx + 1
         # Skip the separator row (|---|---|).
@@ -169,6 +187,7 @@ class MarkdownClaimExtractor:
             idx += 1
 
         rows: list[dict[str, Any]] = []
+        row_lines: list[int] = []
         table_start_line = idx
         while idx < len(lines) and self._TABLE_ROW.match(lines[idx].strip()):
             raw_cells = [c.strip() for c in self._split_table_cells(lines[idx])]
@@ -178,11 +197,12 @@ class MarkdownClaimExtractor:
                     parsed_row[h] = self._parse_value(rc)
                     parsed_row[f"_{h}_raw"] = rc
                 rows.append(parsed_row)
+                row_lines.append(idx + 1)
             idx += 1
 
         if rows:
             rows[0]["_source_lines"] = (table_start_line + 1, idx)
-        return rows, idx
+        return rows, row_lines, idx
 
     @staticmethod
     def _split_table_cells(row: str) -> list[str]:
@@ -194,7 +214,7 @@ class MarkdownClaimExtractor:
     # ------------------------------------------------------------------ #
 
     def _normalize_label(self, raw_label: str) -> str | None:
-        cleaned = raw_label.strip("*_` ").strip().lower()
+        cleaned = raw_label.strip().lstrip("•-").strip("*_` ").strip().lower()
         # Treat underscores as spaces so `tax_amount` maps to "tax amount".
         cleaned = cleaned.replace("_", " ")
         cleaned = re.sub(r"\s+", " ", cleaned)
@@ -209,26 +229,20 @@ class MarkdownClaimExtractor:
         # Percent -> keep the number part; caller maps to reported_variance_pct.
         pct = self._PERCENT.search(value)
         if pct:
-            try:
-                return Decimal(pct.group(1))
-            except (InvalidOperation, ValueError):
-                return value
+            parsed_pct = self._plain_decimal(pct.group(1))
+            return value if parsed_pct is None else parsed_pct
 
         # Strip commas in thousands separators: $1,240.50 -> 1240.50
-        candidate = self._COMMAS.sub("", value)
-        try:
-            return Decimal(candidate)
-        except (InvalidOperation, ValueError):
-            return value
+        parsed = self._plain_decimal(self._COMMAS.sub("", value))
+        return value if parsed is None else parsed
 
-    @staticmethod
-    def _to_decimal(value: Any) -> Any:
-        if isinstance(value, Decimal):
-            return value
-        try:
-            return Decimal(str(value))
-        except (InvalidOperation, ValueError, TypeError):
-            return value
+    @classmethod
+    def _plain_decimal(cls, text: str) -> Decimal | None:
+        """Parse a plain, finite, bounded decimal string; None for anything else."""
+        if not cls._PLAIN_DECIMAL.fullmatch(text):
+            return None
+        parsed = Decimal(text)
+        return parsed if abs(parsed) <= MAX_NUMERIC_MAGNITUDE else None
 
     def _extract_prose_amounts(self, line: str) -> list[Decimal]:
         """Extract standalone currency amounts from a prose line.
@@ -239,11 +253,9 @@ class MarkdownClaimExtractor:
         """
         amounts: list[Decimal] = []
         for match in self._CURRENCY_AMOUNT.finditer(line):
-            raw = match.group(1)
-            try:
-                amounts.append(Decimal(self._COMMAS.sub("", raw)))
-            except (InvalidOperation, ValueError):
-                continue
+            # Kept even when out of range, so an absurd figure fails its rule
+            # instead of silently disappearing from verification.
+            amounts.append(Decimal(self._COMMAS.sub("", match.group(1))))
         return amounts
 
     # ------------------------------------------------------------------ #

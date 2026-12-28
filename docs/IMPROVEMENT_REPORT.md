@@ -5,6 +5,8 @@
 
 This is a backlog of verified issues, ordered by priority. **Reproduced** means the behavior was confirmed by running code against the current tree. The scripts are in [Reproduction scripts](#reproduction-scripts) and can be turned into regression tests. **Code-confirmed** means it was verified by reading the code path end to end but not executed (for example, it needs Docker or a live database). Line numbers refer to `56ad0e6`.
 
+> **Status 2026-12-28:** all P0 items are fixed, with regression tests in `tests/unit/`. The text below describes the code as reviewed; see [04_ROADMAP.md](04_ROADMAP.md) for what remains open.
+
 ## Summary
 
 | Priority | Meaning | Count |
