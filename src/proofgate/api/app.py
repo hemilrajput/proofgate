@@ -9,6 +9,7 @@ Endpoints (see technical specification section 5):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -38,11 +39,16 @@ from proofgate import (
 )
 from proofgate.api.settings import Settings
 from proofgate.crypto import sign_receipt_ed25519, validate_signing_key
-from proofgate.errors import VerificationEvaluationError
+from proofgate.errors import PolicyNotFoundError, VerificationEvaluationError
 from proofgate.graph.builder import canonical_json, sha256_hex
-from proofgate.ledger.postgres import PostgresLedger, PsycopgConnectionAdapter, normalize_pg_dsn
+from proofgate.ledger.postgres import (
+    PostgresLedger,
+    PsycopgConnectionAdapter,
+    load_migration_sql,
+    normalize_pg_dsn,
+)
 from proofgate.ledger.redis_lock import LOCK_TTL_MS, RedisCoordinator
-from proofgate.models import VerificationStatus
+from proofgate.models import VerificationStatus, VerifyResponse
 from proofgate.repair.provider import (
     AnthropicProvider,
     GeminiProvider,
@@ -96,9 +102,11 @@ def _build_repair_provider() -> LLMProvider:
             api_key=os.getenv("GEMINI_API_KEY"),
             model=os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
         )
-    # Unknown provider name: degrade to the fake provider rather than 503ing
-    # every repair request; callers can still opt into FAIL_CLOSED behaviour.
-    return FakeRepairProvider()
+    # A typo must stop startup: silently using the fake provider would make
+    # every production repair fail with no visible cause.
+    raise ValueError(
+        f"Unknown REPAIR_PROVIDER '{provider_name}'; expected fake, openai, anthropic, or gemini"
+    )
 
 
 def _load_signing_key() -> bytes | None:
@@ -119,30 +127,25 @@ def _load_signing_key() -> bytes | None:
     return None
 
 
-def _resolve_migration_path() -> Path:
-    """Locate migrations/001_init_ledger.sql relative to the repository root."""
-    repo_root = Path(__file__).resolve().parents[3]  # src/proofgate/api/app.py -> root
-    return repo_root / "migrations" / "001_init_ledger.sql"
-
-
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global settings, redis_coordinator, postgres_ledger, repair_provider, _redis_client, _pg_conn
+    global settings, redis_coordinator, postgres_ledger, repair_provider
+    global signing_private_key_pem, _redis_client, _pg_conn
     settings = Settings.from_env()
+
+    # Validate configuration before opening connections that would need cleanup.
+    repair_provider = _build_repair_provider()
+    signing_private_key_pem = _load_signing_key()
+    if signing_private_key_pem is not None:
+        # Fail fast on a malformed key rather than 500ing every request.
+        validate_signing_key(signing_private_key_pem)
 
     _redis_client = redis_async.from_url(settings.redis_url, decode_responses=True)
     redis_coordinator = RedisCoordinator(_redis_client)
 
-    migration_sql = _resolve_migration_path().read_text(encoding="utf-8")
     _pg_conn = await AsyncConnection.connect(normalize_pg_dsn(settings.database_url), autocommit=True)
-    postgres_ledger = PostgresLedger(PsycopgConnectionAdapter(_pg_conn), migration_sql=migration_sql)
+    postgres_ledger = PostgresLedger(PsycopgConnectionAdapter(_pg_conn), migration_sql=load_migration_sql())
     await postgres_ledger.ensure_schema()
-
-    repair_provider = _build_repair_provider()
-    signing_private_key_pem = _load_signing_key()  # type: ignore[assignment]  # noqa: F841
-    if signing_private_key_pem is not None:
-        # Fail fast on a malformed key rather than 500ing every request.
-        validate_signing_key(signing_private_key_pem)
 
     try:
         yield
@@ -150,7 +153,7 @@ async def lifespan(_app: FastAPI):
         if _pg_conn is not None:
             await _pg_conn.close()
         if _redis_client is not None:
-            await _redis_client.close()
+            await _redis_client.aclose()
 
 
 app = FastAPI(title="ProofGate", version="0.1.0", lifespan=lifespan)
@@ -159,6 +162,17 @@ app = FastAPI(title="ProofGate", version="0.1.0", lifespan=lifespan)
 def _require_services() -> None:
     if settings is None or redis_coordinator is None or postgres_ledger is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Service initializing")
+
+
+async def _find_stored_receipt(idempotency_key: str) -> VerifyResponse | None:
+    """Look up a finished receipt in Redis, then PostgreSQL (re-warming the cache)."""
+    cached = await redis_coordinator.get_cached_receipt(idempotency_key)  # type: ignore[union-attr]
+    if cached is not None:
+        return cached
+    existing = await postgres_ledger.get_receipt(idempotency_key)  # type: ignore[union-attr]
+    if existing is not None:
+        await redis_coordinator.set_cached_receipt(idempotency_key, existing)  # type: ignore[union-attr]
+    return existing
 
 
 @app.post("/v1/verify")
@@ -189,7 +203,7 @@ async def verify_endpoint(request: Request) -> JSONResponse:
     # 2. Parse request body.
     try:
         payload: dict[str, Any] = json.loads(body)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # bad UTF-8, oversized ints, deep nesting
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid JSON body") from exc
 
     try:
@@ -210,7 +224,7 @@ async def verify_endpoint(request: Request) -> JSONResponse:
     policy_path = settings.policy_dir / f"{policy_id}.yaml"  # type: ignore[union-attr]
     try:
         policy: VerificationPolicy = load_policy(str(policy_path))
-    except FileNotFoundError as exc:
+    except PolicyNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Policy not found: {policy_id}") from exc
     except (PolicySyntaxError, PolicySecurityError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -237,16 +251,10 @@ async def verify_endpoint(request: Request) -> JSONResponse:
     )
     idempotency_key = sha256_hex(f"{source_hash}:{output_hash}:{policy_hash}")
 
-    # 6. Redis read-through cache hit.
-    cached = await redis_coordinator.get_cached_receipt(idempotency_key)  # type: ignore[union-attr]
-    if cached is not None:
-        return JSONResponse(content=json.loads(cached.model_dump_json()))
-
-    # 7. PostgreSQL ledger hit (idempotent replay, no repair LLM re-invocation).
-    existing = await postgres_ledger.get_receipt(idempotency_key)  # type: ignore[union-attr]
-    if existing is not None:
-        await redis_coordinator.set_cached_receipt(idempotency_key, existing)  # type: ignore[union-attr]
-        return JSONResponse(content=json.loads(existing.model_dump_json()))
+    # 6-7. Idempotent replay from Redis or PostgreSQL (no repair LLM re-invocation).
+    stored = await _find_stored_receipt(idempotency_key)
+    if stored is not None:
+        return JSONResponse(content=json.loads(stored.model_dump_json()))
 
     # 8. Acquire Redis distributed mutex. Repair requests call an LLM and can
     #    easily outlive the default 15s lock TTL, so use a longer TTL there;
@@ -269,6 +277,11 @@ async def verify_endpoint(request: Request) -> JSONResponse:
         )
 
     try:
+        # Another worker may have finished between the lookup above and the lock.
+        stored = await _find_stored_receipt(idempotency_key)
+        if stored is not None:
+            return JSONResponse(content=json.loads(stored.model_dump_json()))
+
         # 9. Run verification engine (or bounded surgical repair when requested).
         repair_attempts = 0
         initial_violations = None
@@ -278,7 +291,8 @@ async def verify_endpoint(request: Request) -> JSONResponse:
             repair_attempts = repair_graph.attempts
             initial_violations = repair_graph.initial_violations
         else:
-            resp = verify(verify_req, policy)
+            # CPU-bound: a large payload must not stall other requests.
+            resp = await asyncio.to_thread(verify, verify_req, policy)
 
         # 9b. Sign the receipt with Ed25519 when a signing key is configured,
         #     so the receipt carries a keyed signature (not just the unkeyed
@@ -329,16 +343,10 @@ async def get_receipt(idempotency_key: str) -> JSONResponse:
     if not IDEMPOTENCY_KEY_RE.match(idempotency_key):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid idempotency_key format")
 
-    cached = await redis_coordinator.get_cached_receipt(idempotency_key)  # type: ignore[union-attr]
-    if cached is not None:
-        return JSONResponse(content=json.loads(cached.model_dump_json()))
-
-    existing = await postgres_ledger.get_receipt(idempotency_key)  # type: ignore[union-attr]
-    if existing is None:
+    stored = await _find_stored_receipt(idempotency_key)
+    if stored is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Receipt not found")
-
-    await redis_coordinator.set_cached_receipt(idempotency_key, existing)  # type: ignore[union-attr]
-    return JSONResponse(content=json.loads(existing.model_dump_json()))
+    return JSONResponse(content=json.loads(stored.model_dump_json()))
 
 
 @app.post("/v1/policies/validate")

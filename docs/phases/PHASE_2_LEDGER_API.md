@@ -12,12 +12,11 @@
 proofgate/
 ├── .env.example                            # Sample DATABASE_URL, REDIS_URL, LOG_LEVEL, POLICY_DIR
 ├── docker-compose.yml                      # Local Postgres 16 + Redis 7 + ProofGate API dev stack
-├── migrations/
-│   └── 001_init_ledger.sql                 # DDL from docs/05_DATA_MODEL_AND_LEDGER.md
 ├── src/proofgate/
 │   ├── models.py                           # Add IN_PROGRESS_LOCKED status + PG_LOCK_CONTENTION code
 │   ├── ledger/
 │   │   ├── __init__.py
+│   │   ├── migrations/001_init_ledger.sql  # DDL from docs/05_DATA_MODEL_AND_LEDGER.md
 │   │   ├── redis_lock.py                   # Distributed NX PX lock + Lua release + JSON cache
 │   │   └── postgres.py                     # Async/parameterized audit_runs + claim_violations repo
 │   └── api/
@@ -58,7 +57,7 @@ Define `RedisCoordinator` accepting an async Redis client protocol (so unit test
 
 ### 2.3 PostgreSQL Audit Repository (`src/proofgate/ledger/postgres.py`)
 Define `PostgresLedger`:
-- **`ensure_schema()` / migration SQL (`migrations/001_init_ledger.sql`):** Exact `audit_runs` and `claim_violations` tables from `docs/05_DATA_MODEL_AND_LEDGER.md`.
+- **`ensure_schema()` / migration SQL (`src/proofgate/ledger/migrations/001_init_ledger.sql`):** Exact `audit_runs` and `claim_violations` tables from `docs/05_DATA_MODEL_AND_LEDGER.md`.
 - **`get_receipt(idempotency_key: str) -> VerifyResponse | None`:** Parameterized `SELECT` joining `audit_runs` and `claim_violations`.
 - **`save_receipt(req: VerifyRequest, resp: VerifyResponse, *, repair_attempts: int = 0) -> None`:**
   - Single transaction (`INSERT INTO audit_runs ... ON CONFLICT (idempotency_key) DO NOTHING`) + batch insert into `claim_violations`.

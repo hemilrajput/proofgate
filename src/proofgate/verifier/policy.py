@@ -8,7 +8,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from proofgate.errors import PolicySyntaxError
+from proofgate.errors import PolicyNotFoundError, PolicySyntaxError
 from proofgate.graph.builder import canonical_json, sha256_hex
 from proofgate.models import CheckType, VerificationPolicy
 from proofgate.verifier.ast_eval import SafeASTEvaluator
@@ -41,7 +41,7 @@ def load_policy(path: str | Path) -> VerificationPolicy:
     """Load, validate, and hash a YAML policy file."""
     policy_path = Path(path)
     if not policy_path.is_file():
-        raise PolicySyntaxError(f"Policy file not found: {policy_path}")
+        raise PolicyNotFoundError(f"Policy file not found: {policy_path}")
 
     try:
         raw = yaml.safe_load(policy_path.read_text(encoding="utf-8"))

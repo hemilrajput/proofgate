@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import operator
-from decimal import Decimal, DecimalException, DivisionByZero, InvalidOperation, localcontext
+from decimal import Decimal, DecimalException, DivisionByZero, localcontext
 from typing import Any
 
 from proofgate.errors import (
@@ -26,7 +26,8 @@ MAX_DECIMAL_MAGNITUDE = Decimal("1e18")
 def _bounded_decimal(value: Any) -> Decimal:
     d = value if isinstance(value, Decimal) else to_decimal(value)
     if not isinstance(d, Decimal):
-        d = Decimal(str(d))
+        # to_decimal already declined it (text, exponent notation, out of range).
+        raise ValueError(f"Not a plain bounded number: {str(value)[:40]!r}")
     if d.is_finite() and abs(d) > MAX_DECIMAL_MAGNITUDE:
         raise ValueError(f"Value exceeds max magnitude {MAX_DECIMAL_MAGNITUDE}: {d}")
     return d
@@ -273,7 +274,11 @@ class SafeASTEvaluator:
                 return target.get_field(node.attr)
             if isinstance(target, CollectionProxy):
                 return target.project(node.attr)
-            raise PolicySecurityError(f"Attribute access not permitted on {type(target).__name__}")
+            # Reached when AI output has a scalar where the policy expects an object:
+            # a data error that must fail the rule, not a policy violation.
+            raise VerificationEvaluationError(
+                f"Attribute '{node.attr}' is unavailable on {type(target).__name__}"
+            )
 
         if isinstance(node, ast.Subscript):
             target = cls._eval_node(node.value, env)
@@ -292,7 +297,10 @@ class SafeASTEvaluator:
 
         if isinstance(node, ast.UnaryOp):
             operand = cls._eval_node(node.operand, env)
-            return UNARY_OPS[type(node.op)](operand)
+            try:
+                return UNARY_OPS[type(node.op)](operand)
+            except (TypeError, DecimalException) as exc:
+                raise VerificationEvaluationError(f"Invalid unary operand: {exc}") from exc
 
         if isinstance(node, ast.BinOp):
             left = cls._eval_node(node.left, env)
@@ -325,7 +333,7 @@ class SafeASTEvaluator:
                 try:
                     if not COMPARE_OPS[type(op)](left, right):
                         return False
-                except (TypeError, InvalidOperation) as exc:
+                except (TypeError, DecimalException) as exc:
                     raise VerificationEvaluationError(
                         f"Invalid comparison operands: {exc}"
                     ) from exc
@@ -338,7 +346,7 @@ class SafeASTEvaluator:
             args = [cls._eval_node(arg, env) for arg in node.args]
             try:
                 return fn(*args)
-            except (TypeError, ValueError, InvalidOperation) as exc:
+            except (TypeError, ValueError, OverflowError, DecimalException) as exc:
                 raise VerificationEvaluationError(f"Function '{node.func.id}' failed: {exc}") from exc
 
         raise PolicySecurityError(f"Unhandled AST node '{type(node).__name__}'")

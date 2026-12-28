@@ -115,22 +115,24 @@ flowchart LR
 - [x] Added `INV-009` (`prose_amounts_match_grand_total`) so invented standalone currency amounts in Markdown prose (e.g. "we owe $9,999,999") fail.
 - [x] Non-numeric claim amounts (`"$100"`, `NaN`) return `FAIL` instead of raising.
 - [x] API `repair_provider` initialized (no more `503`); repair patch keys normalized; `repaired_output` added to `VerifyResponse`.
-- [ ] Ed25519 receipt signing wired into the API (`ed25519_signature`). **Not active:** the key never reaches module scope; see [IMPROVEMENT_REPORT.md](IMPROVEMENT_REPORT.md) P0-2.
+- [x] Ed25519 receipt signing wired into the API (`ed25519_signature`), covered by a test that runs the real `lifespan`.
 - [x] `Dockerfile` installs `proofgate` on the runtime Python path; `httpx` imported lazily in the CLI.
 - [x] Benchmark re-verified: 100% recall, 0% false positives, 100% determinism.
 
 ---
 
-## Next — Hardening Backlog *(Open)*
+## Next — Hardening Backlog *(P0 done; P1–P3 open)*
 
 A two-pass review on 2026-12-14 (v0.3.0) found 45 issues (9 P0, 17 P1, 5 P2, 14 P3). The details, reproduction scripts, and a 6-sprint plan are in **[IMPROVEMENT_REPORT.md](IMPROVEMENT_REPORT.md)**. P0 items:
 
-- [ ] **P0-1** Conflicting duplicate Markdown labels (two different `Grand total` lines) pass verification (false negative).
-- [ ] **P0-2** Quadratic key/value regex plus synchronous `verify()` on the event loop: one long line stalls the whole API.
-- [ ] **P0-3** Exponent-notation Markdown values raise an uncaught `decimal.Overflow` (crash / 500).
-- [ ] **P0-4** Fail-open policy semantics: `SCHEMA_INVARIANT` silently ignored; `when_present` hides invalid values.
-- [ ] **P0-5** Ed25519 signing is never applied in the API.
-- [ ] **P0-6** The Docker image and non-editable installs can't find `migrations/`, so API startup fails.
-- [ ] **P0-7** Correct Markdown line-item tables (`$` cells, `Unit Price`/`Line Total` headers) fail INV-008.
-- [ ] **P0-8** Repair merge accepts changes outside failing fields; Markdown repair replaces the whole document.
-- [ ] **P0-9** The Markdown repair prompt asks real LLMs for JSON but treats the reply as Markdown.
+- [x] **P0-1** Conflicting duplicate Markdown labels (two different `Grand total` lines) pass verification (false negative).
+- [x] **P0-2** Quadratic key/value regex plus synchronous `verify()` on the event loop: one long line stalls the whole API.
+- [x] **P0-3** Exponent-notation Markdown values raise an uncaught `decimal.Overflow` (crash / 500).
+- [x] **P0-4** Fail-open policy semantics: `SCHEMA_INVARIANT` silently ignored; `when_present` hides invalid values.
+- [x] **P0-5** Ed25519 signing is never applied in the API.
+- [x] **P0-6** The Docker image and non-editable installs can't find `migrations/`, so API startup fails.
+- [x] **P0-7** Correct Markdown line-item tables (`$` cells, `Unit Price`/`Line Total` headers) fail INV-008.
+- [x] **P0-8** Repair merge accepts changes outside failing fields; Markdown repair replaces the whole document.
+- [x] **P0-9** The Markdown repair prompt asks real LLMs for JSON but treats the reply as Markdown.
+
+Also closed: P1-5, P1-6, P1-12 (ledger redaction only), P3-1, P3-10. Partly closed: P1-1 (statements are serialized; pooling and reconnect remain) and P1-4 (re-check after lock and insert race; lock renewal remains).

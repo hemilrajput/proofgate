@@ -20,6 +20,10 @@ class PolicySyntaxError(ProofGateError):
     code = "PG_POLICY_SYNTAX_ERROR"
 
 
+class PolicyNotFoundError(PolicySyntaxError):
+    """Raised when a policy file does not exist."""
+
+
 class PolicySecurityError(ProofGateError):
     """Raised when an invariant expression violates AST security constraints."""
 

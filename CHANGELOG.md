@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Verification:** line-item amounts are matched by column meaning, not column order; unparseable amounts are reported on their own row; exponent, `NaN`, and `Infinity` values in Markdown are no longer accepted as numbers; badly typed or `NaN` claims fail the rule instead of raising; a JSON field ending in `_conflict` no longer triggers a false `PG_CONFLICTING_CLAIM`.
+- **Performance:** Markdown scanning is linear on adversarial lines, and verification runs off the API event loop.
+- **Repair:** patches may only touch claims covered by a failing rule. Markdown repair uses line-level patches, so passing lines stay unchanged. Malformed LLM replies count as rejected attempts.
+- **API:** Ed25519 signing key is now applied; missing policies return `404`; undecodable bodies return `422`; stored receipts are re-checked after the lock is acquired.
+- **Ledger:** concurrent requests no longer interleave on the shared connection; losing an insert race no longer breaks the foreign key; PII quoted in violation messages is redacted.
+- **Packaging:** migrations ship inside the package, and the Docker build includes the metadata files it needs.
+
+### Changed
+- An unknown `REPAIR_PROVIDER` now stops startup instead of silently using the fake provider.
+- A full-document Markdown patch that adds, removes, or edits passing lines is now rejected.
+
 ## [v0.1.0] — 2026-12-15
 
 Initial stable release of ProofGate.
@@ -18,7 +32,7 @@ Initial stable release of ProofGate.
 
 ### FastAPI Service, Redis Locks & PostgreSQL Audit Ledger
 - **Distributed coordination (`ledger/redis_lock.py`):** Atomic `SET NX PX` mutex (120 s TTL for repair), Lua compare-and-delete release, and JSON receipt caching.
-- **Audit trail (`ledger/postgres.py`, `migrations/001_init_ledger.sql`):** Parameterized `psycopg` queries, transactional `audit_runs` + `claim_violations`, Ed25519 signature persistence, and PII field redaction.
+- **Audit trail (`ledger/postgres.py`, `ledger/migrations/001_init_ledger.sql`):** Parameterized `psycopg` queries, transactional `audit_runs` + `claim_violations`, Ed25519 signature persistence, and PII field redaction.
 - **API service (`api/app.py`):** `POST /v1/verify`, `GET /v1/receipts/{key}`, `POST /v1/policies/validate`, `GET /health`, Ed25519 receipt signing (`crypto.py`), and `Content-Length` payload guards.
 
 ### CLI, TypeScript SDK & Synthetic Benchmarks

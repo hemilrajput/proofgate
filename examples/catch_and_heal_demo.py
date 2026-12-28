@@ -13,7 +13,6 @@ Demonstrates:
 from __future__ import annotations
 
 import asyncio
-import json
 from decimal import Decimal
 from typing import Any
 
@@ -23,7 +22,7 @@ from proofgate import (
     VerifyRequest,
     load_policy_from_dict,
 )
-from proofgate.models import VerificationPolicy, RepairConfig
+from proofgate.models import RepairConfig, VerificationPolicy
 from proofgate.repair import FakeRepairProvider, SurgicalRepairGraph
 from proofgate.verifier.engine import VerifierEngine
 
